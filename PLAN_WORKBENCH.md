@@ -1,0 +1,160 @@
+# PLAN DE TRABAJO — Workbench de revisión
+
+**Rama:** `feature/workbench-revision`
+**Worktree:** `C:\Pontem_dev\Presupuestos-excel\.worktree\feature`
+**Base:** `master` (`b6ad75d`)
+**Último commit:** `fed9b64` — Workbench de revisión: Excel/PDF como salida final (Fase 1)
+
+> Este archivo vive **solo en la rama de la feature** y en su worktree. Sirve
+> para retomar el trabajo sin contexto previo.
+
+---
+
+## 1. Objetivo de la rama
+
+Cambiar el centro de gravedad del presupuestador:
+
+```
+antes:  matchear -> generar Excel -> corregir en la hoja Revision -> re-ejecutar
+ahora:  matchear -> revisar/corregir en la app -> exportar Excel + PDF
+```
+
+El **Excel/PDF es la salida final**, no el escritorio de trabajo. La app debe:
+
+1. Mostrar las hojas reales del libro **antes** de exportarlo.
+2. Permitir correcciones en la misma UI (estado, cantidad, descripción, clave,
+   PU manual y desglose de cada APU).
+3. Exportar Excel + PDF con exactamente lo que se revisó en pantalla.
+
+Documento guía: `docs/funciones_futuro.md` §7 (Fase 1 ya implementada).
+
+---
+
+## 2. Estado actual — Fase 1 `HECHO`
+
+Commit `fed9b64`. Suite completa en verde.
+
+### Archivos principales
+
+| Archivo | Qué hace |
+|---|---|
+| `src/workbench.py` | Modelo de sesión: correcciones por token, PU manual, overrides de APU, tablas, cálculo espejo de fórmulas, vista previa y firma. |
+| `app.py` | UI en dos fases (carga → workbench) con 6 pestañas. |
+| `src/constructor.py` | Soporta `apu_overrides`, estado `manual`, `pu_manual` prioritario y costo corregido en `Insumos`. |
+| `tests/test_workbench.py` | 8 grupos de prueba del workbench. |
+| `tests/run_all.py` | Incluye la suite nueva. |
+| `README.md` | Documenta el flujo workbench y sus pestañas. |
+| `docs/BACKLOG.md` | Alta `B-15` como `HECHO`. |
+| `docs/funciones_futuro.md` | §7.4 Fase 1 marcada `HECHO`. |
+
+### Pestañas de la app
+
+| Pestaña | Para qué |
+|---|---|
+| **Revisión** | Filtrar y editar estado, cantidad, descripción y PU manual; aplicar candidatos; capturar conceptos manuales. |
+| **Presupuesto** | Vista calculada (CD → indirectos → utilidad → IVA) antes de exportar. |
+| **APU** | Desglose editable por línea (cantidad / costo); PU recalculado al instante. |
+| **Hojas del libro** | Vista textual del `.xlsx` real generado en la vista previa. |
+| **Validación** | Ejecuta `src/validador.py` sobre la vista previa. |
+| **Exportar** | Genera y descarga `.xlsx` + `.pdf` finales. |
+
+### Reglas de diseño vigentes
+
+- Las correcciones **nunca mutan** el resultado original del matcher: se aplican
+  sobre una copia.
+- Los tokens de fila son estables: `id`, y si se repite `id#2`, `id#3`…
+- El PU manual manda sobre catálogo y APU; el costo corregido de una línea de
+  APU se impone al agregar `Insumos`.
+- La vista previa y la exportación usan **el mismo constructor** y la misma data.
+- Una firma de sesión indica si la vista quedó desactualizada.
+
+---
+
+## 3. Cómo trabajar aquí
+
+Abrir una terminal **en este worktree**:
+
+```powershell
+cd C:\Pontem_dev\Presupuestos-excel\.worktree\feature
+```
+
+El worktree no trae `venv` (está ignorado por git). Activar el del repo principal:
+
+```powershell
+..\..\venv\Scripts\Activate.ps1
+```
+
+o usar el Python global que ya funcionó en las pruebas.
+
+### Levantar la app
+
+```powershell
+streamlit run app.py
+```
+
+### Correr pruebas
+
+```powershell
+python tests\run_all.py
+# o solo el workbench:
+python tests\test_workbench.py
+```
+
+### Git
+
+```powershell
+git status
+git add -A
+git commit -m "mensaje"
+git push        # ya está configurado contra origin/feature/workbench-revision
+```
+
+> `master` y la carpeta principal no se tocan desde aquí. El merge a `master`
+> requiere aprobación del usuario.
+
+---
+
+## 4. Qué sigue (fases del documento)
+
+### Fase 2 — JSON de propuesta (contrato v1.3)
+
+- La sesión de revisión emite un payload con **solo lo que el humano confirmó,
+  corrigió o creó**.
+- Incluye procedencia: quién, cuándo, en qué presupuesto.
+- Dedup previo contra el canónico (avisar coincidencias altas antes de dar de
+  alta un concepto nuevo).
+- Ramas previstas: `feature/propuesta-json` (este repo) +
+  `feature/importador-propuestas` (repo `costeo`).
+- El importador de costeo corre con `--dry-run`, curaduría y `migracion_log`.
+
+### Fase 3 — Nube de propuestas
+
+- Los JSON aterrizan en la base `propuestas` con token de contribuidor.
+- El importador de costeo consume la cola de curaduría.
+- Rama prevista: `feature/nube-propuestas`.
+
+### Pendientes menores ya registrados
+
+- `B-12`/`B-13`: bidireccionalidad y exportador de propuestas.
+- `B-14`: consumir la composición de cuadrillas de la canónica.
+- Portada con retícula A:Q (`feature/portada-reticula-aq`).
+
+---
+
+## 5. Checklist para retomar
+
+- [ ] Estoy en `C:\Pontem_dev\Presupuestos-excel\.worktree\feature`.
+- [ ] `git status` limpio y rama `feature/workbench-revision`.
+- [ ] `python tests\run_all.py` en verde.
+- [ ] `streamlit run app.py` abre el workbench.
+- [ ] La vista previa se genera y las 6 pestañas responden.
+- [ ] Antes de merge: validar con datos reales y aprobación del usuario.
+
+---
+
+## 6. Referencias
+
+- `docs/funciones_futuro.md` §7 — diseño del workbench y ciclo de enriquecimiento.
+- `docs/BACKLOG.md` — `B-15` y pendientes `B-12` a `B-14`.
+- `docs/especificacion-funcional.md` — hojas, columnas y fórmulas del libro.
+- `README.md` — uso, estructura y comandos.
