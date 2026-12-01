@@ -116,6 +116,30 @@ la IA.
 Verificado con una llamada real: un muro de block en M2 devolvió `CAT-002` con
 confianza `0.99`.
 
+### Cache de matrices (evita que la UI parezca congelada)
+
+El worktree tampoco trae `cache/` (está ignorado por git). Sin
+`cache/apu_index.json`, la primera vez que se pide un APU que no está en la
+canónica, `MatricesProvider` reconstruye el índice **parseando todas las
+matrices `.xlsx`**, y eso bloquea la UI durante minutos. Se enlazó el cache del
+repo principal:
+
+```powershell
+# Solo si se recrea el worktree:
+New-Item -ItemType Junction -Path cache -Target C:\Pontem_dev\Presupuestos-excel\cache
+```
+
+Comprobar que carga rápido (no debe reconstruir):
+
+```powershell
+.\venv\Scripts\python.exe -c "import time; from src.apu_source import MatricesProvider; m=MatricesProvider(); t=time.time(); print(m.cargar_indice(), 'APUs en', round(time.time()-t,2), 's')"
+# -> 9348 APUs en ~1.9 s
+```
+
+Si vuelve a tardar minutos, revisar que `cache\apu_index.json` exista y que el
+meta corresponda a las matrices actuales (si las matrices cambiaron, el cache
+se regenera una vez; es normal).
+
 ### Levantar la app
 
 Doble clic en **`iniciar_streamlit.bat`** o:
