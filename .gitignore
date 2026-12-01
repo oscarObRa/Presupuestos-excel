@@ -35,6 +35,8 @@ dist/
 salidas/
 archivos_temporales/
 *.tmp
+# Archivo SQLite local que puede crear la app al arrancar; no es fuente.
+presupuestos.db
 
 # ============================================================
 # Cache local (artefacto derivado, se regenera solo)

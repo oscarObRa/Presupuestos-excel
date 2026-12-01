@@ -162,7 +162,8 @@ API keys en `.secrets`).
 
 ## 7. Workbench de revisión y ciclo de enriquecimiento del catálogo
 
-**Estado:** diseño acordado en sesión (2026-11-27) · **Prioridad:** alta — es el salto
+**Estado:** Fase 1 implementada en `feature/workbench-revision` (2026-11-30);
+Fases 2-3 pendientes · **Prioridad:** alta — es el salto
 de producto: de "generador de Excel" a **estación de trabajo de estimación**.
 
 ### 7.1 El cambio de centro de gravedad
@@ -228,6 +229,12 @@ Dos bases con roles distintos en SQLite Cloud:
 
 1. **Fase 1 — Workbench de revisión en la app** (sin write-back): reemplaza la
    hoja Revision por UI; exporta PDF + Excel. Rama: `feature/workbench-revision`.
+   **Estado: `HECHO`** — `src/workbench.py` (modelo de correcciones, vista
+   previa del libro, tablas y firma de sesión), `app.py` reescrito con las
+   pestañas Revisión / Presupuesto / APU / Hojas del libro / Validación /
+   Exportar, `tests/test_workbench.py` en la suite. La vista previa construye
+   el `.xlsx` real en un directorio temporal (mismo constructor que la
+   exportación) para mostrar las hojas antes de generar el entregable.
 2. **Fase 2 — JSON de propuesta** (contrato v1.3): la sesión de revisión emite
    el payload automático; costeo lo consume con dry-run. Ramas:
    `feature/propuesta-json` (este repo) + `feature/importador-propuestas` (costeo).

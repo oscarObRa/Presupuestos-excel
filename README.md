@@ -145,6 +145,7 @@ Presupuestos-excel/
 │  ├─ apu_db.py              # APUs desde la BD canónica de costos (read-only)
 │  ├─ apu_source.py          # Fallback: APUs desde las matrices .xlsx (no contractual)
 │  ├─ constructor.py         # Construye el .xlsx (Presupuesto, APU, Portada...)
+│  ├─ workbench.py           # Sesión de revisión: correcciones + vista previa del libro
 │  ├─ validador.py           # Validación de integridad del libro generado
 │  ├─ formulas.py            # Helpers para fórmulas Excel
 │  └─ pdf_export.py          # Exporta Presupuesto + APUs a PDF
@@ -184,7 +185,18 @@ venv\Scripts\Activate.ps1
 streamlit run app.py
 ```
 
-Se abre en `http://localhost:8501`. Sube el `.xlsx`, llena los datos y descarga el `.xlsx` y el `.pdf`.
+Se abre en `http://localhost:8501`. El flujo es un **workbench**:
+
+1. Sube el `.xlsx` de conceptos y pulsa **Analizar y abrir workbench**.
+2. Revisa y corrige en pantalla: estado, cantidad, descripción, clave, PU manual
+   y el desglose de cada APU (cantidad / costo por línea).
+3. **Actualizar vista** reconstruye el libro real en un directorio temporal y
+   muestra sus hojas tal como se exportarán (Presupuesto, Insumos, Cuadrillas,
+   Variables, Revisión y cada `APU_*`).
+4. **Exportar** genera el `.xlsx` y el `.pdf` finales con las correcciones aplicadas.
+
+El Excel/PDF es la salida final; las correcciones viven en la sesión de la app y
+nunca modifican el resultado original del matcher.
 
 O simplemente haz doble clic en **`iniciar_streamlit.bat`**.
 
@@ -229,6 +241,7 @@ O una suite individual:
 python tests\test_matcher.py
 python tests\test_constructor.py
 python tests\test_validador.py
+python tests\test_workbench.py
 ```
 
 El CI (`.github/workflows/ci.yml`) ejecuta `tests/run_all.py` en cada push.
@@ -411,13 +424,25 @@ El script genera en la **misma carpeta del archivo de origen**:
 
 La hoja `Presupuesto` sigue el formato de catálogo tipo OMA: encabezado con nombre del proyecto, cliente, fecha, cotización y revisión; tabla WBS con `No. / Clave / Descripción / Cantidad / Unidad / PU / Importe / %`; partidas en azul con subtotales y porcentaje del total; pie con costo directo, indirectos, utilidad, IVA y gran total.
 
-### App web
+### App web (workbench)
 
 ```bash
 streamlit run app.py
 ```
 
-Sube el archivo, llena los datos del proyecto y descarga el `.xlsx` y el `.pdf`.
+Sube el archivo, llena los datos del proyecto y trabaja en las pestañas:
+
+| Pestaña | Para qué sirve |
+|---|---|
+| **Revisión** | Filtra por estado/partida/texto; edita estado, cantidad, descripción y PU manual; aplica candidatos o captura conceptos manuales. |
+| **Presupuesto** | Vista calculada de la hoja Presupuesto (CD → indirectos → utilidad → IVA) antes de exportar. |
+| **APU** | Desglose editable por línea (cantidad y costo); recalcula el PU de venta al instante. |
+| **Hojas del libro** | Vista textual del `.xlsx` real generado en la vista previa, hoja por hoja. |
+| **Validación** | Ejecuta `src/validador.py` sobre la vista previa. |
+| **Exportar** | Genera y descarga el `.xlsx` y el `.pdf` finales. |
+
+El estado de la vista previa se marca como **al día** o **desactualizado** según
+una firma de la sesión: si corriges algo, actualízala antes de exportar.
 
 ---
 

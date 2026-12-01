@@ -17,6 +17,7 @@ SUITES = [
     "test_lector.py",
     "test_constructor.py",
     "test_validador.py",
+    "test_workbench.py",
 ]
 
 

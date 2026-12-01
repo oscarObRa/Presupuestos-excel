@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-11-26 (B-12/B-13/B-14, R-6..R-9)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-11-30 (B-15 workbench, rama `feature/workbench-revision`)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -39,6 +39,7 @@ la especificación funcional o aquí, no existe.
 | B-12 | **Bidireccionalidad: devolver cambios a costeo** | `PENDIENTE` | diseño cerrado en `b0912da`; requiere R-6..R-8 (ver §3) |
 | B-13 | Exportador de propuestas (`src/retorno_costeo.py`) | `PENDIENTE` | depende de R-6/R-7 |
 | B-14 | Consumir la composición de cuadrillas de la canónica | `PENDIENTE` | depende de R-9 (ver §3) |
+| B-15 | **Workbench de revisión en la app (Fase 1)** | `HECHO` | rama `feature/workbench-revision`; ver §2 |
 
 ---
 
@@ -102,6 +103,23 @@ no existe en ninguna rama. Respaldo previo en
   quitan los niveles que el contrato prohíbe). Todos los ejemplos de API se
   **ejecutaron y verificaron**.
 - `README.md` → contrato canónico, qué PU se cotiza, el cache local.
+
+### B-15 · Workbench de revisión en la app (Fase 1) — `HECHO`
+
+Rama `feature/workbench-revision`. El Excel/PDF deja de ser el escritorio de
+trabajo y pasa a ser la **salida final**; la revisión ocurre en la UI.
+
+- `src/workbench.py`: modelo de correcciones por token estable (`id`, `id#2`…),
+  aplicación sobre copia (nunca muta el matcher), PU manual, overrides de líneas
+  de APU, tablas de Revisión/Presupuesto/Desglose, cálculo espejo de las
+  fórmulas del libro, vista previa y firma de sesión.
+- `src/constructor.py`: parámetro `apu_overrides`, estado `manual`, `pu_manual`
+  con máxima prioridad y propagación del costo corregido a `Insumos`.
+- `app.py`: flujo en dos fases (carga → workbench) con pestañas Revisión,
+  Presupuesto, APU, Hojas del libro, Validación y Exportar. La vista previa
+  construye el `.xlsx` real en un directorio temporal y muestra sus hojas.
+- `tests/test_workbench.py`: 8 grupos de prueba, incluido el libro de vista
+  previa y la llegada del PU manual / costo corregido al Excel.
 
 ---
 

@@ -50,6 +50,11 @@ from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 from openpyxl.drawing.image import Image as XLImage
 
 
+# Estados que cotizan en el Presupuesto. "manual" es el concepto capturado
+# en el workbench (no existe en el catálogo, pero el usuario fijó su PU).
+ESTADOS_CON_PRECIO = ("confirmado", "confirmado_ia", "dudoso", "manual")
+
+
 # =============================================================================
 # Constructor principal
 # =============================================================================
@@ -61,7 +66,8 @@ class Constructor:
                  usar_timestamp: bool = False, apu_provider=None,
                  incluir_revision: bool = False,
                  usar_pu_oficial: bool = False,
-                 empresa: Optional[str] = None):
+                 empresa: Optional[str] = None,
+                 apu_overrides: Optional[dict] = None):
         # ADN visual por empresa: la identidad (colores, retícula, assets,
         # membrete) se resuelve aquí y NUNCA se hardcodea en los métodos.
         # Con empresa=None se usa la empresa por defecto del ADN (ICEL).
@@ -79,6 +85,9 @@ class Constructor:
         # queda como fila de referencia en la hoja APU y en Revision.
         # Con usar_pu_oficial=True se vuelve al modo estatico (PU congelado).
         self.usar_pu_oficial = usar_pu_oficial
+        # Overrides del workbench para el desglose de un APU:
+        # {id_entrada: {indice_linea: {"cantidad": x, "costo": y}}}
+        self.apu_overrides = apu_overrides or {}
         self.wb: Optional[openpyxl.Workbook] = None
         self.ruta_salida: Optional[Path] = None
         self.timestamp: str = ""
@@ -180,16 +189,22 @@ class Constructor:
             return
         usados = {str(s).lower() for s in self.wb.sheetnames}
         for res in resultados_matcheo:
-            if res.get("estado") not in ("confirmado", "dudoso", "confirmado_ia"):
+            if res.get("estado") not in ESTADOS_CON_PRECIO:
                 continue
             id_entrada = res.get("id_entrada", "")
             clave_bd = res.get("clave_sugerida")
-            if not id_entrada or not clave_bd:
+            if not id_entrada or not clave_bd or str(clave_bd) == "MANUAL":
                 continue
             try:
                 apu = self.apu_provider.apu_de(clave_bd)
             except Exception:
                 apu = None
+            if apu and self.apu_overrides.get(id_entrada):
+                # Correcciones del desglose hechas en el workbench (cantidad y
+                # costo por línea). Se aplican ANTES de escribir las hojas para
+                # que Insumos, APU y Presupuesto salgan consistentes.
+                from src.workbench import aplicar_lineas_apu
+                apu = aplicar_lineas_apu(apu, self.apu_overrides[id_entrada])
             if not apu or not apu.get("insumos"):
                 continue
             # Usar id_entrada como clave (ej. CIM-001), no la clave de la BD
@@ -252,7 +267,13 @@ class Constructor:
         return {**vacio, "pu_oficial": resultado.get("pu_sugerido")}
 
     def _pu_oficial(self, id_entrada: str, resultado: dict) -> float:
-        """PU que manda segun el modelo canonico (publicado > APU > manual)."""
+        """PU que manda segun el modelo canonico (publicado > APU > manual).
+
+        El PU capturado a mano en el workbench manda sobre todo lo demás.
+        """
+        manual = resultado.get("pu_manual")
+        if manual is not None:
+            return round(float(manual), 4)
         apu = self.apu_por_clave.get(id_entrada) or {}
         pu = apu.get("pu_oficial")
         if pu is None or float(pu) <= 0:
@@ -268,7 +289,7 @@ class Constructor:
         """
         agg: dict[str, dict] = {}
         for res in resultados_matcheo:
-            if res.get("estado") not in ("confirmado", "dudoso", "confirmado_ia"):
+            if res.get("estado") not in ESTADOS_CON_PRECIO:
                 continue
             id_entrada = res.get("id_entrada", "")
             apu = self.apu_por_clave.get(id_entrada)
@@ -309,6 +330,11 @@ class Constructor:
                     a["tasas"][clave_tasa] = a["tasas"].get(clave_tasa, 0) + 1
                     if not a.get("costo"):
                         a["costo"] = costo
+                    # Un costo capturado en el workbench no se diluye con las
+                    # tasas de otras matrices: se impone.
+                    if ins.get("costo_override"):
+                        a["costo"] = costo
+                        a["tasas"] = {clave_tasa: 10_000}
         return agg
 
     @staticmethod
@@ -1308,7 +1334,7 @@ class Constructor:
         # ---- Datos ----
         # Conceptos con precio (confirmado/dudoso con clave)
         con_pu = [res for res in resultados_matcheo
-                  if res["estado"] in ("confirmado", "dudoso", "confirmado_ia") and res.get("clave_sugerida")]
+                  if res["estado"] in ESTADOS_CON_PRECIO and res.get("clave_sugerida")]
         rango_insumos = f"A5:J{self._fila_insumos_fin}" if hasattr(self, '_fila_insumos_fin') else "A:J"
 
         # Se incluyen TODOS los conceptos en el Presupuesto; los sin match se
@@ -1339,6 +1365,8 @@ class Constructor:
         _mediana = {u: statistics.median(v) for u, v in _pu_por_unidad.items() if v}
 
         def _es_revisar(res) -> bool:
+            if res.get("pu_manual") is not None:
+                return False
             if res.get("estado") in ("confirmado", "confirmado_ia"):
                 return False
             id_entrada = res.get("id_entrada", "")
@@ -1397,7 +1425,7 @@ class Constructor:
                 for res in conceptos_partida:
                     num_concepto += 1
                     fila_concepto = r
-                    if res.get("clave_sugerida") and res.get("estado") in ("confirmado", "dudoso", "confirmado_ia"):
+                    if res.get("clave_sugerida") and res.get("estado") in ESTADOS_CON_PRECIO:
                         r = self._escribir_fila_concepto(ws, r, res, rango_insumos, num_concepto,
                                                          revisar=_es_revisar(res))
                     else:
@@ -1445,7 +1473,7 @@ class Constructor:
                     for res in grupos_sub[sub_nombre]:
                         num_concepto += 1
                         fila_concepto = r
-                        if res.get("clave_sugerida") and res.get("estado") in ("confirmado", "dudoso", "confirmado_ia"):
+                        if res.get("clave_sugerida") and res.get("estado") in ESTADOS_CON_PRECIO:
                             r = self._escribir_fila_concepto(ws, r, res, rango_insumos, num_concepto,
                                                              revisar=_es_revisar(res))
                         else:
@@ -1623,8 +1651,14 @@ class Constructor:
         # PU: por defecto, formula viva a la celda PU DE VENTA de la hoja APU
         # (VLOOKUP a Insumos: editar Insumos mueve el total). El PU del SQL es
         # solo la semilla. Con usar_pu_oficial=True se congela el oficial del
-        # catalogo como valor estatico (modo opt-in).
-        if revisar:
+        # catalogo como valor estatico.
+        # El PU capturado en el workbench manda siempre (valor fijo).
+        pu_manual = resultado.get("pu_manual")
+        if pu_manual is not None:
+            escribir_celda(ws, r, 6, round(float(pu_manual), 4),
+                           font=font_negrita, alignment=align_right,
+                           number_format="$#,##0.00")
+        elif revisar:
             escribir_celda(ws, r, 6, 0, font=font_normal_rojo,
                            alignment=align_right, number_format="$#,##0.00")
         elif self.usar_pu_oficial:
@@ -1743,7 +1777,7 @@ class Constructor:
                                                    "cantidad": 0, "pu": 0})
 
         for resultado in resultados_matcheo:
-            if resultado["estado"] not in ("confirmado", "dudoso", "confirmado_ia"):
+            if resultado["estado"] not in ESTADOS_CON_PRECIO:
                 continue
             if not resultado.get("clave_sugerida"):
                 continue
@@ -1824,6 +1858,7 @@ def construir_presupuesto(
     recalcular: bool = True,
     usar_pu_oficial: bool = False,
     empresa: Optional[str] = None,
+    apu_overrides: Optional[dict] = None,
 ) -> Path:
     """Construye el presupuesto completo en un solo llamado.
 
@@ -1849,12 +1884,16 @@ def construir_presupuesto(
 
     `empresa` selecciona el ADN visual (ej. 'icel'). None -> empresa por
     defecto del ADN. Puede venir en proyecto['empresa'].
+
+    `apu_overrides` = {id_entrada: {indice_linea: {"cantidad", "costo"}}} con
+    las correcciones del desglose hechas en el workbench de la app.
     """
     empresa_efectiva = empresa or proyecto.get("empresa")
     c = Constructor(ruta_plantilla, carpeta_salida, usar_timestamp,
                     apu_provider=apu_provider, incluir_revision=incluir_revision,
                     usar_pu_oficial=usar_pu_oficial,
-                    empresa=empresa_efectiva)
+                    empresa=empresa_efectiva,
+                    apu_overrides=apu_overrides)
 
     print("[1/8] Copiando plantilla...")
     c.copiar_plantilla()
