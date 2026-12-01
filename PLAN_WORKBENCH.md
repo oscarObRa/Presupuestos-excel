@@ -89,6 +89,33 @@ New-Item -ItemType Junction -Path venv -Target C:\Pontem_dev\Presupuestos-excel\
 Con eso, `iniciar_streamlit.bat` y cualquier comando con `venv\Scripts\...`
 funcionan igual que en la carpeta principal.
 
+### IA (DeepSeek / OpenRouter)
+
+`src/llm.py` lee la llave de `.secrets/` **relativo al cwd**, así que el worktree
+también necesita ese directorio. Se creó otro junction:
+
+```powershell
+# Solo si se recrea el worktree:
+New-Item -ItemType Junction -Path .secrets -Target C:\Pontem_dev\Presupuestos-excel\.secrets
+```
+
+Comprobar que la app ve la IA (no imprime la llave):
+
+```powershell
+.\venv\Scripts\python.exe -c "from src.llm import cargar_config_llm, ClienteLLM; print(ClienteLLM(cargar_config_llm('config.yaml')).estado())"
+# -> IA: deepseek / deepseek-chat
+```
+
+La IA se ejecuta **durante el análisis inicial**: hay que marcar
+**"Usar IA para dudosos / sin match"** en la barra lateral **antes** de pulsar
+**Analizar y abrir workbench**. Solo procesa conceptos en estado `dudoso` o
+`sin_match`; con confianza >= `confianza_minima` (0.85) aplica la clave, y si no,
+la deja como sugerencia visible en Revisión. `Re-matchear` no vuelve a llamar a
+la IA.
+
+Verificado con una llamada real: un muro de block en M2 devolvió `CAT-002` con
+confianza `0.99`.
+
 ### Levantar la app
 
 Doble clic en **`iniciar_streamlit.bat`** o:
