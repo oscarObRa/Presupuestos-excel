@@ -78,19 +78,27 @@ Abrir una terminal **en este worktree**:
 cd C:\Pontem_dev\Presupuestos-excel\.worktree\feature
 ```
 
-El worktree no trae `venv` (está ignorado por git). Activar el del repo principal:
+El worktree no trae `venv` propio (está ignorado por git). Se creó un
+**junction** `venv` que apunta al entorno del repo principal:
 
 ```powershell
-..\..\venv\Scripts\Activate.ps1
+# Solo si se recrea el worktree:
+New-Item -ItemType Junction -Path venv -Target C:\Pontem_dev\Presupuestos-excel\venv
 ```
 
-o usar el Python global que ya funcionó en las pruebas.
+Con eso, `iniciar_streamlit.bat` y cualquier comando con `venv\Scripts\...`
+funcionan igual que en la carpeta principal.
 
 ### Levantar la app
 
+Doble clic en **`iniciar_streamlit.bat`** o:
+
 ```powershell
+.\venv\Scripts\Activate.ps1
 streamlit run app.py
 ```
+
+Abre `http://localhost:8501`, sube el `.xlsx` y pulsa **Analizar y abrir workbench**.
 
 ### Correr pruebas
 
