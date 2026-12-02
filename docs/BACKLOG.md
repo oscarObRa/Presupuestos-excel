@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-01 (B-16..B-20; prueba manual en curso)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-01 (B-16..B-21; prueba manual en curso)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -51,6 +51,7 @@ la especificación funcional o aquí, no existe.
 | B-18 | **Aliases locales y conceptos reutilizables** | `PENDIENTE` | misma rama, después de cerrar la prueba; ver §3 |
 | B-19 | **Ver y ajustar el PU de los conceptos ya resueltos** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
 | B-20 | **Enviar APU/concepto como propuesta a la base general (costeo)** | `PENDIENTE` | requiere B-13/R-6/R-7; ver §3 |
+| B-21 | **Abrir el APU con doble clic desde el concepto y guardar ahí** | `PENDIENTE` | UX de B-19; ver §3 |
 
 ---
 
@@ -445,6 +446,41 @@ con un mensaje claro.
 Criterio de aceptación: se genera un JSON de propuesta válido para un APU
 corregido y para un concepto nuevo, sin tocar el canónico; costeo lo puede
 importar con su importador.
+
+### B-21 · Abrir el APU con doble clic desde el concepto y guardar ahí — `PENDIENTE`
+
+**Preferencia de UX del usuario (2026-12-01).** En vez de ir a la pestaña APU y
+buscar el concepto en un `selectbox`, quiere **dar doble clic al concepto en la
+lista** y que se abra su **APU editable**, con el botón **Guardar** ahí mismo.
+
+Flujo deseado:
+
+1. Doble clic (o clic de selección + “Abrir”) sobre una fila de Revisión.
+2. Se abre un panel del concepto (modal o detalle inline) con:
+   - Encabezado: clave, descripción, unidad, cantidad, **PU catálogo vs PU
+     efectivo** y estado.
+   - **Desglose del APU editable** (insumos/cantidades/costos) si existe.
+   - Campos de ajuste: **PU manual**, **Descripción**, **Estado**.
+   - Botones: **Guardar cambios** (local), **Proponer a la base general**
+     (B-20; deshabilitado si falta B-13/R-6/R-7) y **Cerrar/Volver**.
+3. **Guardar** escribe la corrección de sesión (`session_state["correcciones"]`)
+   y refresca Presupuesto/Vista previa. **No** toca el catálogo ni el canónico.
+
+Realidad técnica (Streamlit **1.67.0** instalado):
+
+- `st.data_editor` **no expone un evento de doble clic**. Sí hay **selección de
+  fila** (`on_select="rerun"` + `selection_mode="single-row"`), que es de **un
+  clic**.
+- Opción recomendada y de bajo riesgo: **selección de fila + botón “Abrir APU”**
+  (o una columna de botón por fila). Cumple el objetivo sin componentes extra.
+- **Doble clic real**: requiere un componente propio con `st.components.v2` que
+  capture `dblclick` y devuelva el `id`/token de la fila; es factible, pero suma
+  mantenimiento y hay que cuidar el rerun. Se puede dejar como mejora opcional
+  después de la opción de selección.
+
+Criterio de aceptación: abrir un concepto (doble clic, o selección + “Abrir”)
+muestra su APU editable; **Guardar** refleja el cambio en Presupuesto/Vista
+previa y deja la fila como resuelta; nada se escribe al canónico.
 
 ---
 
