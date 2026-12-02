@@ -275,6 +275,45 @@ def fusionar_edicion(resultados: list[dict],
     return corr, cambios
 
 
+def fusionar_pu(correcciones: Optional[dict],
+                tokens: list[str],
+                df_editado: pd.DataFrame) -> tuple[dict, bool]:
+    """Vuelca SOLO la columna `pu_manual` de una tabla de ajuste de PU.
+
+    A diferencia de `fusionar_edicion`, no toca estado/descripción/cantidad:
+    sirve para la vista "Ajustar PU de todos los conceptos", donde se edita el
+    precio sin cambiar el estado del match. `pu_manual` vacío = usar catálogo.
+    """
+    corr = copy.deepcopy(correcciones or {})
+    cambios = False
+
+    for tok in tokens:
+        if tok not in df_editado.index:
+            continue
+        fila = df_editado.loc[tok]
+        actual = dict(corr.get(tok) or {})
+        antes = copy.deepcopy(actual)
+
+        pu = fila.get("pu_manual")
+        try:
+            if pu is None or pd.isna(pu) or str(pu).strip() == "":
+                actual.pop("pu_manual", None)
+            else:
+                actual["pu_manual"] = round(float(pu), 4)
+        except (TypeError, ValueError):
+            actual.pop("pu_manual", None)
+
+        actual = {k: v for k, v in actual.items() if v is not None}
+        if actual != antes:
+            if actual:
+                corr[tok] = actual
+            else:
+                corr.pop(tok, None)
+            cambios = True
+
+    return corr, cambios
+
+
 def overrides_apu(correcciones: Optional[dict], resultados: list[dict],
                   tokens: list[str]) -> dict[str, dict]:
     """Overrides de desglose para el constructor: {id_entrada: {idx: cambios}}."""

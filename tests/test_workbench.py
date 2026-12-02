@@ -36,6 +36,7 @@ from src.workbench import (  # noqa: E402
     es_pendiente,
     estado_grupo,
     fusionar_edicion,
+    fusionar_pu,
     leer_hojas,
     overrides_apu,
     resumen_estados,
@@ -389,6 +390,44 @@ def test_ia_stats():
     check(stats2["tope_alcanzado"] is False, f"sin tope: {stats2}")
 
 
+# ---------------------------------------------------------------------------
+# 11. B-19: ajustar el PU de todos sin tocar el estado
+# ---------------------------------------------------------------------------
+
+def test_fusionar_pu():
+    print("\n11. B-19: ajuste masivo de PU sin tocar el estado del match")
+    resultados, tokens, apus = _base()
+    corr = {"CIM-01": {"estado": "confirmado"}}
+    df = tabla_revision(resultados, tokens, apus, PROYECTO)
+    df_pu = df[["id", "concepto", "unidad", "clave",
+                "pu_sugerido", "pu_manual", "pu_efectivo"]].copy()
+
+    df_pu.loc["CIM-02", "pu_manual"] = 500.0
+    nuevas, hubo = fusionar_pu(corr, tokens, df_pu)
+    check(hubo, "detecta el cambio de PU")
+    check(abs(nuevas["CIM-02"]["pu_manual"] - 500.0) < 1e-9,
+          f"PU local guardado: {nuevas.get('CIM-02')}")
+    check(nuevas["CIM-01"]["estado"] == "confirmado",
+          "no borra el estado de otras correcciones")
+
+    nuevas2, hubo2 = fusionar_pu(nuevas, tokens, df_pu)
+    check(not hubo2, "una segunda pasada no reporta cambios (idempotente)")
+
+    df_pu.loc["CIM-02", "pu_manual"] = None
+    nuevas3, hubo3 = fusionar_pu(nuevas, tokens, df_pu)
+    check(hubo3 and "pu_manual" not in nuevas3.get("CIM-02", {}),
+          f"vaciar el PU local lo quita: {nuevas3.get('CIM-02')}")
+
+    corregidos = aplicar_correcciones(resultados, {"CIM-02": {"pu_manual": 500.0}},
+                                      tokens, cliente=ClienteFake(),
+                                      apu_provider=APUFake())
+    df_of, _ = tabla_presupuesto(corregidos, tokens, PROYECTO, apus,
+                                 usar_pu_oficial=True)
+    fila = df_of[df_of["Id"] == "CIM-02"].iloc[0]
+    check(abs(fila["PU"] - 500.0) < 0.01,
+          f"el PU local manda sobre el catálogo: {fila['PU']}")
+
+
 def main():
     print("=== PRUEBAS DEL WORKBENCH ===")
     test_correcciones_basicas()
@@ -401,6 +440,7 @@ def main():
     test_vista_previa_y_hojas()
     test_cola_revision()
     test_ia_stats()
+    test_fusionar_pu()
 
     print("\n" + "=" * 50)
     if FALLOS:

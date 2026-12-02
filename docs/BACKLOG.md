@@ -7,11 +7,11 @@ que este repo le hace a `C:\Pontem_dev\costeo`.
 Este archivo es el **registro de seguimiento**. Si algo no está en el README, en
 la especificación funcional o aquí, no existe.
 
-> **⚠️ Prueba manual en curso (2026-12-01).** El usuario está probando la app de
-> punta a punta. **No modificar `app.py` ni `src/`** y **no reiniciar Streamlit**
-> hasta que la prueba termine. Por ahora solo se documentan hallazgos aquí
-> (B-16, B-17, B-18). Cualquier corrección de código se hace **después**, en esta
-> misma rama `feature/workbench-revision`.
+> **🛠️ Arreglos en curso (2026-12-02).** La prueba manual cerró y se están
+> implementando los hallazgos en esta misma rama `feature/workbench-revision`,
+> sin ramas hijas. Hechos: **B-16** (cola pendientes/resueltos), **B-17**
+> (contadores de IA), **B-19** (ajustar el PU de todos). Siguen: **B-21**,
+> **B-18**, **B-20**.
 
 ---
 
@@ -49,7 +49,7 @@ la especificación funcional o aquí, no existe.
 | B-16 | **Cola de revisión con progreso: lo aceptado deja de estorbar** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
 | B-17 | **Claridad del alcance de la IA (propuestos vs pendientes vs tope 200)** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
 | B-18 | **Aliases locales y conceptos reutilizables** | `PENDIENTE` | misma rama, después de cerrar la prueba; ver §3 |
-| B-19 | **Ver y ajustar el PU de los conceptos ya resueltos** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
+| B-19 | **Ajustar el PU de todos los conceptos (pendientes y resueltos)** | `HECHO` | implementado 2026-12-02; tests en verde; ver §3 |
 | B-20 | **Enviar APU/concepto como propuesta a la base general (costeo)** | `PENDIENTE` | requiere B-13/R-6/R-7; ver §3 |
 | B-21 | **Abrir el APU con doble clic desde el concepto y guardar ahí** | `PENDIENTE` | UX de B-19; ver §3 |
 
@@ -391,48 +391,42 @@ Reglas de diseño:
 
 **No implementar hasta que el usuario termine la prueba manual en curso.**
 
-### B-19 · Ver y ajustar el PU de los conceptos ya resueltos — `PENDIENTE`
+### B-19 · Ajustar el PU de todos los conceptos (pendientes y resueltos) — `HECHO`
 
-**Hallazgo de la prueba manual (2026-12-01).** Al aceptar un match, el usuario
-quiere **volver a ver el PU elegido y corregirlo** (ajustar precio, descripción,
-clave o desglose) sin tener que rebuscar entre la lista de pendientes.
+**Precisión del usuario (2026-12-02).** No es solo “los resueltos”: quiere poder
+**ajustar el PU de cualquier concepto**, esté pendiente o ya confirmado, en un
+solo lugar.
 
-Lo que **sí** se puede hoy (verificado en el código):
+Lo que **sí** se podía antes (verificado en el código):
 
-- Pestaña **Revisión** → columnas `PU catálogo`, `PU manual` y `PU efectivo`; el
-  `data_editor` permite editar **PU manual**, **Cantidad**, **Descripción** y
-  **Estado**. Editar el PU se guarda como `pu_manual` en `correcciones`.
-- Pestaña **Presupuesto** → muestra el `PU` e `Importe` por concepto (solo
-  lectura).
-- Pestaña **APU** → el **desglose es editable** (insumos/cantidades/costos) y
-  recalcula el PU; los overrides viajan al constructor.
+- Pestaña **Revisión**: columnas `PU catálogo`, `PU manual` y `PU efectivo`; se
+  podía editar `PU manual` fila por fila, pero mezclado con la cola de
+  pendientes.
+- Pestaña **APU**: desglose editable por concepto.
 
-Lo que **falta** y da origen a este ítem:
+Lo que **faltaba**:
 
-- No hay una **vista dedicada de Resueltos** que liste solo lo ya confirmado con
-  su **PU vigente** y permita ajustarlo ahí mismo. Hoy, si B-16 oculta los
-  resueltos de “Pendientes”, hay que ir a buscarlos con el filtro Estado.
-- No se puede **cambiar la clave** elegida desde la tabla de Revisión (solo
-  estado/PU/descripción/cantidad). Cambiar de clave exige sobreescribir.
-- **`PU catálogo` no es editable** a propósito (es el precio oficial): para
-  diferenciarlo, el ajuste debe quedar como `pu_manual` y mostrarse como
-  “precio local” vs “precio de catálogo” (enlaza con **B-18**, override de
-  precio).
+- Una vista única para **ajustar el PU de todos** sin depender del segmento
+  Pendientes/Resueltos.
+- Distinguir claramente **PU catálogo** (oficial, solo lectura) de **PU local**
+  (ajuste de sesión).
+- Volver al precio de catálogo borrando el ajuste.
 
-Requisitos:
+Requisitos (implementados):
 
-- Segmento **Resueltos** en Revisión con: concepto, clave, unidad, PU de
-  catálogo, PU efectivo, origen (humano/IA), y aviso si es outlier.
-- Acciones por fila: **Ajustar PU** (manual), **Cambiar clave**, **Editar APU**,
-  **Volver a pendientes**.
-- Mostrar siempre la diferencia `PU local` vs `PU catálogo` y el motivo del
-  ajuste (para auditoría y para B-18/B-20).
-- El ajuste **no** modifica la base general; es una corrección de sesión que luego
-  se puede convertir en propuesta (B-20).
+- En **Presupuesto**, sección **“💲 Ajustar PU de todos los conceptos”**: tabla
+  con `id`, `concepto`, `unidad`, `clave`, `PU catálogo`, **`PU local`
+  (editable)** y `PU efectivo` para **todos** los conceptos.
+- Editar `PU local` guarda `pu_manual` en `correcciones` **sin cambiar el estado
+  del match** (`fusionar_pu` solo toca el PU).
+- Vaciar `PU local` restaura el PU de catálogo/APU.
+- El catálogo oficial **no** se modifica; es ajuste de sesión (B-20 lo convierte
+  en propuesta).
+- El ajuste se refleja en la vista previa y en los totales.
 
-Criterio de aceptación: desde Resueltos se ajusta el PU de un concepto ya
-confirmado, se refleja en Presupuesto/Vista previa y se ve como “precio local”
-sin alterar el catálogo.
+Criterio de aceptación: se ajusta el PU de un concepto pendiente y de uno
+resuelto desde la misma vista, ambos cambian en Presupuesto/Vista previa, y el
+catálogo queda intacto.
 
 ### B-20 · Enviar APU/concepto como propuesta a la base general (costeo) — `PENDIENTE`
 

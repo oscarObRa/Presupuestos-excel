@@ -78,6 +78,7 @@ from src.workbench import (
     construir_vista_previa,
     firma_sesion,
     fusionar_edicion,
+    fusionar_pu,
     leer_hojas,
     overrides_apu,
     resumen_estados,
@@ -865,6 +866,47 @@ with tab_pres:
             "Importe": st.column_config.NumberColumn(format="$%.2f"),
         },
     )
+
+    # --- B-19: ajustar el PU de TODOS los conceptos (no solo los resueltos) ---
+    st.divider()
+    st.subheader("💲 Ajustar PU de todos los conceptos")
+    st.caption(
+        "Edita el **PU local** de cualquier concepto, esté pendiente o resuelto. "
+        "Vacío = usar el PU de catálogo/APU. El catálogo oficial **no** se modifica."
+    )
+    cols_pu = ["id", "concepto", "unidad", "clave",
+               "pu_sugerido", "pu_manual", "pu_efectivo"]
+    df_pu = df_rev[cols_pu].copy()
+    firma_pu = hashlib.md5(
+        ("|".join(map(str, df_pu.index)) + "::"
+         + "|".join("" if pd.isna(v) else str(v) for v in df_pu["pu_manual"])
+         ).encode("utf-8")).hexdigest()[:8]
+    df_pu_edit = st.data_editor(
+        df_pu,
+        use_container_width=True,
+        height=420,
+        num_rows="fixed",
+        key=f"editor_pu_todos_{firma_pu}",
+        disabled=["id", "concepto", "unidad", "clave", "pu_sugerido", "pu_efectivo"],
+        column_config={
+            "id": st.column_config.TextColumn("Id", width="small"),
+            "concepto": st.column_config.TextColumn("Concepto", width="large"),
+            "unidad": st.column_config.TextColumn("Unidad", width="small"),
+            "clave": st.column_config.TextColumn("Clave", width="small"),
+            "pu_sugerido": st.column_config.NumberColumn("PU catálogo",
+                                                         format="$%.2f"),
+            "pu_manual": st.column_config.NumberColumn(
+                "PU local (editable)", min_value=0.0, format="$%.2f",
+                help="Déjalo vacío para volver al PU de catálogo/APU."),
+            "pu_efectivo": st.column_config.NumberColumn("PU efectivo",
+                                                         format="$%.2f"),
+        },
+    )
+    corr_pu, hubo_pu = fusionar_pu(correcciones, tokens, df_pu_edit)
+    if hubo_pu:
+        st.session_state["correcciones"] = corr_pu
+        st.toast("PU actualizado. Actualiza la vista para verlo en el libro.")
+        st.rerun()
 
 # ---------------------------------------------------------------------------
 # TAB 3 — APU (desglose editable)
