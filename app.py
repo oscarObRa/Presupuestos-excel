@@ -13,6 +13,7 @@ Uso:
     streamlit run app.py
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -69,6 +70,7 @@ from src.apu_db import ProveedorAPU
 from src.costeo_client import ClienteCosteo
 from src.workbench import (
     ESTADOS,
+    ESTADOS_PENDIENTES,
     ETIQUETAS_ESTADO,
     aplicar_correcciones,
     aplicar_lineas_apu,
@@ -515,6 +517,38 @@ with tab_rev:
     df_rev = tabla_revision(resultados, tokens, apus=apus, proyecto=proyecto,
                             usar_pu_oficial=usar_pu_oficial)
 
+    # --- B-16: cola con progreso (pendientes vs resueltos) ---
+    total_rev = len(df_rev)
+    pendientes_n = int(df_rev["estado"].isin(ESTADOS_PENDIENTES).sum())
+    resueltos_n = int(total_rev - pendientes_n)
+    sin_precio_n = int((df_rev["pu_efectivo"].fillna(0) <= 0).sum())
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("⏳ Pendientes", pendientes_n)
+    k2.metric("✅ Resueltos", resueltos_n)
+    k3.metric("📋 Total", total_rev)
+    k4.metric("💲 Sin precio ($0)", sin_precio_n)
+
+    segmento = st.radio(
+        "Cola de revisión",
+        ["⏳ Pendientes", "✅ Resueltos", "📋 Todos"],
+        index=0, horizontal=True,
+        key="segmento_revision", label_visibility="collapsed",
+        help="Pendientes = dudosos y sin match. Al aceptar, la fila pasa a Resueltos.",
+    )
+    clave_segmento = {"⏳ Pendientes": "pend", "✅ Resueltos": "res",
+                      "📋 Todos": "todos"}[segmento]
+    if segmento == "⏳ Pendientes":
+        df_seg = df_rev[df_rev["estado"].isin(ESTADOS_PENDIENTES)]
+    elif segmento == "✅ Resueltos":
+        df_seg = df_rev[~df_rev["estado"].isin(ESTADOS_PENDIENTES)]
+    else:
+        df_seg = df_rev
+
+    if pendientes_n == 0 and segmento == "⏳ Pendientes":
+        st.success("🎉 No quedan conceptos pendientes. Revisa **Resueltos** o "
+                   "genera la vista y exporta.")
+
     f1, f2, f3 = st.columns([2, 2, 2])
     with f1:
         filtro_texto = st.text_input("Buscar", placeholder="id, concepto, clave...",
@@ -523,10 +557,10 @@ with tab_rev:
         filtro_estado = st.multiselect("Estado", list(ESTADOS), default=[],
                                        format_func=lambda e: ETIQUETAS_ESTADO.get(e, e))
     with f3:
-        partidas = sorted(df_rev["partida"].unique().tolist())
+        partidas = sorted(df_seg["partida"].unique().tolist())
         filtro_partida = st.multiselect("Partida", partidas, default=[])
 
-    df_filtrado = df_rev.copy()
+    df_filtrado = df_seg.copy()
     if filtro_texto:
         q = filtro_texto.strip().lower()
         mask = (
@@ -541,8 +575,11 @@ with tab_rev:
     if filtro_partida:
         df_filtrado = df_filtrado[df_filtrado["partida"].isin(filtro_partida)]
 
+    firma_editor = hashlib.md5(
+        "|".join(map(str, df_filtrado.index)).encode("utf-8")).hexdigest()[:8]
     st.caption(
-        f"{len(df_filtrado)} de {len(df_rev)} conceptos. "
+        f"{len(df_filtrado)} de {len(df_seg)} conceptos en «{segmento}» "
+        f"({total_rev} en total). "
         "Edita **Estado**, **Cantidad**, **Descripción** o **PU manual**; "
         "deja el PU manual vacío para usar catálogo/APU."
     )
@@ -552,7 +589,7 @@ with tab_rev:
         use_container_width=True,
         height=440,
         num_rows="fixed",
-        key="editor_revision",
+        key=f"editor_revision_{clave_segmento}_{firma_editor}",
         disabled=SOLO_LECTURA,
         column_config={
             "estado": st.column_config.SelectboxColumn(
@@ -586,10 +623,10 @@ with tab_rev:
     st.divider()
     st.subheader("🔎 Detalle del concepto")
 
-    if not len(df_rev):
-        st.info("No hay conceptos que coincidan con el filtro.")
+    if not len(df_filtrado):
+        st.info("No hay conceptos en esta vista. Cambia el segmento o el filtro.")
     else:
-        opciones = list(df_rev.index)
+        opciones = list(df_filtrado.index)
         tok_sel = st.selectbox(
             "Concepto para revisar",
             opciones,
@@ -671,6 +708,12 @@ with tab_rev:
                     corr = dict(st.session_state.get("correcciones") or {})
                     corr.pop(tok_sel, None)
                     st.session_state["correcciones"] = corr
+                    st.rerun()
+
+            if res_sel.get("estado") not in ESTADOS_PENDIENTES:
+                if st.button("⏳ Volver a pendientes", key=f"pend_{tok_sel}",
+                             help="Regresa esta fila a Pendientes para revisarla otra vez."):
+                    _set_correccion(tok_sel, estado="dudoso")
                     st.rerun()
 
             st.markdown("---")

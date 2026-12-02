@@ -46,7 +46,7 @@ la especificación funcional o aquí, no existe.
 | B-13 | Exportador de propuestas (`src/retorno_costeo.py`) | `PENDIENTE` | depende de R-6/R-7 |
 | B-14 | Consumir la composición de cuadrillas de la canónica | `PENDIENTE` | depende de R-9 (ver §3) |
 | B-15 | **Workbench de revisión en la app (Fase 1)** | `HECHO` | rama `feature/workbench-revision`; ver §2 |
-| B-16 | **Cola de revisión con progreso: lo aceptado deja de estorbar** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
+| B-16 | **Cola de revisión con progreso: lo aceptado deja de estorbar** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
 | B-17 | **Claridad del alcance de la IA (propuestos vs pendientes vs tope 200)** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
 | B-18 | **Aliases locales y conceptos reutilizables** | `PENDIENTE` | misma rama, después de cerrar la prueba; ver §3 |
 | B-19 | **Ver y ajustar el PU de los conceptos ya resueltos** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
@@ -285,7 +285,7 @@ de la línea de APU (`src/constructor.py:316-370`), no desde
 `$/Jornal` deja de ser una caja negra. Depende de **R-9** (publicar esa
 información).
 
-### B-16 · Cola de revisión con progreso: lo aceptado deja de estorbar — `PENDIENTE`
+### B-16 · Cola de revisión con progreso: lo aceptado deja de estorbar — `HECHO`
 
 **Hallazgo de la prueba manual (2026-12-01).** Al aceptar un candidato, marcar
 confiable o capturar un PU, la fila sigue apareciendo en la misma lista. La
@@ -307,6 +307,16 @@ Requisitos:
 
 Criterio de aceptación: aceptar 10 conceptos seguidos reduce el contador de
 pendientes en 10 y la lista ya no los muestra; el filtro Resueltos los conserva.
+
+**Implementado (2026-12-01).** En `src/workbench.py`: `ESTADOS_PENDIENTES`,
+`ESTADOS_RESUELTOS`, `es_pendiente()` y `estado_grupo()`; `resumen_estados()`
+ahora devuelve `pendientes` y `resueltos`. En `app.py` (pestaña Revisión):
+métricas `Pendientes / Resueltos / Total / Sin precio ($0)`, segmento
+`⏳ Pendientes · ✅ Resueltos · 📋 Todos` (por defecto Pendientes), y botón
+`⏳ Volver a pendientes` en el detalle. El editor usa una clave estable por
+segmento + huella de filas para no mezclar ediciones cuando cambia la lista.
+Tests: `test_cola_revision` en `tests/test_workbench.py`; suite completa en
+verde.
 
 ### B-17 · Claridad del alcance de la IA: propuestos vs pendientes vs tope 200 — `PENDIENTE`
 

@@ -33,6 +33,8 @@ from src.workbench import (  # noqa: E402
     cargar_apus,
     calcular_pu_apu,
     construir_vista_previa,
+    es_pendiente,
+    estado_grupo,
     fusionar_edicion,
     leer_hojas,
     overrides_apu,
@@ -295,6 +297,39 @@ def test_vista_previa_y_hojas():
         check(not hojas["Presupuesto"].empty, "la hoja Presupuesto no está vacía")
 
 
+# ---------------------------------------------------------------------------
+# 9. B-16: cola de revisión (pendientes vs resueltos)
+# ---------------------------------------------------------------------------
+
+def test_cola_revision():
+    print("\n9. B-16: la cola separa pendientes de resueltos")
+    check(es_pendiente("dudoso"), "dudoso es pendiente")
+    check(es_pendiente("sin_match"), "sin_match es pendiente")
+    check(not es_pendiente("confirmado"), "confirmado no es pendiente")
+    check(not es_pendiente("confirmado_ia"), "confirmado_ia no es pendiente")
+    check(not es_pendiente("manual"), "manual no es pendiente")
+    check(estado_grupo("dudoso") == "pendiente"
+          and estado_grupo("confirmado") == "resuelto",
+          "estado_grupo clasifica pendiente/resuelto")
+
+    resultados, tokens, _ = _base()
+    corregidos = aplicar_correcciones(
+        resultados,
+        {"CIM-01": {"estado": "confirmado"}, "CIM-02": {"estado": "sin_match"}},
+        tokens, cliente=ClienteFake(), apu_provider=APUFake())
+    resumen = resumen_estados(corregidos)
+    check(resumen["pendientes"] + resumen["resueltos"] == resumen["total"],
+          f"pendientes + resueltos = total: {resumen}")
+    check(resumen["pendientes"] == resumen["dudosos"] + resumen["sin_match"],
+          f"pendientes = dudosos + sin_match: {resumen}")
+    check(resumen["resueltos"] == (resumen["por_estado"]["confirmado"]
+                                   + resumen["por_estado"]["confirmado_ia"]
+                                   + resumen["por_estado"]["manual"]),
+          f"resueltos = confirmado + confirmado_ia + manual: {resumen}")
+    check(resumen["pendientes"] == 1,
+          f"solo CIM-02 queda pendiente: {resumen['pendientes']}")
+
+
 def main():
     print("=== PRUEBAS DEL WORKBENCH ===")
     test_correcciones_basicas()
@@ -305,6 +340,7 @@ def main():
     test_desglose_editable()
     test_overrides_para_constructor()
     test_vista_previa_y_hojas()
+    test_cola_revision()
 
     print("\n" + "=" * 50)
     if FALLOS:

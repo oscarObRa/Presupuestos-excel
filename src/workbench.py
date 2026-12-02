@@ -39,6 +39,9 @@ import pandas as pd
 
 ESTADOS = ("confirmado", "confirmado_ia", "dudoso", "sin_match", "manual")
 ESTADOS_CON_PRECIO = ("confirmado", "confirmado_ia", "dudoso", "manual")
+# B-16: qué estados siguen requiriendo una decisión del usuario.
+ESTADOS_PENDIENTES = ("dudoso", "sin_match")
+ESTADOS_RESUELTOS = ("confirmado", "confirmado_ia", "manual")
 
 ETIQUETAS_ESTADO = {
     "confirmado": "Confirmado",
@@ -47,6 +50,16 @@ ETIQUETAS_ESTADO = {
     "sin_match": "Sin match",
     "manual": "Manual",
 }
+
+
+def es_pendiente(estado: str) -> bool:
+    """True si el concepto todavía requiere decisión (B-16)."""
+    return str(estado or "sin_match") in ESTADOS_PENDIENTES
+
+
+def estado_grupo(estado: str) -> str:
+    """'pendiente' o 'resuelto', para segmentar la cola de revisión."""
+    return "pendiente" if es_pendiente(estado) else "resuelto"
 
 
 # ---------------------------------------------------------------------------
@@ -649,12 +662,15 @@ def resumen_estados(resultados: list[dict]) -> dict:
         e = str(res.get("estado") or "sin_match")
         conteo[e] = conteo.get(e, 0) + 1
     con_precio = sum(conteo.get(e, 0) for e in ESTADOS_CON_PRECIO)
+    pendientes = sum(conteo.get(e, 0) for e in ESTADOS_PENDIENTES)
     return {
         "total": total,
         "por_estado": conteo,
         "con_precio": con_precio,
         "dudosos": conteo.get("dudoso", 0),
         "sin_match": conteo.get("sin_match", 0),
+        "pendientes": pendientes,
+        "resueltos": total - pendientes,
         "pct_con_precio": round(con_precio / total * 100, 1) if total else 0.0,
     }
 
