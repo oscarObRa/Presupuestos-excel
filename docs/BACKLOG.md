@@ -1,11 +1,17 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-11-30 (B-15 workbench, rama `feature/workbench-revision`)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-01 (B-16/B-17/B-18; prueba manual en curso)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
 Este archivo es el **registro de seguimiento**. Si algo no está en el README, en
 la especificación funcional o aquí, no existe.
+
+> **⚠️ Prueba manual en curso (2026-12-01).** El usuario está probando la app de
+> punta a punta. **No modificar `app.py` ni `src/`** y **no reiniciar Streamlit**
+> hasta que la prueba termine. Por ahora solo se documentan hallazgos aquí
+> (B-16, B-17, B-18). Cualquier corrección de código se hace **después**, en esta
+> misma rama `feature/workbench-revision`.
 
 ---
 
@@ -40,6 +46,9 @@ la especificación funcional o aquí, no existe.
 | B-13 | Exportador de propuestas (`src/retorno_costeo.py`) | `PENDIENTE` | depende de R-6/R-7 |
 | B-14 | Consumir la composición de cuadrillas de la canónica | `PENDIENTE` | depende de R-9 (ver §3) |
 | B-15 | **Workbench de revisión en la app (Fase 1)** | `HECHO` | rama `feature/workbench-revision`; ver §2 |
+| B-16 | **Cola de revisión con progreso: lo aceptado deja de estorbar** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
+| B-17 | **Claridad del alcance de la IA (propuestos vs pendientes vs tope 200)** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
+| B-18 | **Aliases locales y conceptos reutilizables** | `PENDIENTE` | misma rama, después de cerrar la prueba; ver §3 |
 
 ---
 
@@ -272,6 +281,93 @@ de la línea de APU (`src/constructor.py:316-370`), no desde
 (categoría y cantidad por integrante) en vez de una tasa opaca, y con eso el
 `$/Jornal` deja de ser una caja negra. Depende de **R-9** (publicar esa
 información).
+
+### B-16 · Cola de revisión con progreso: lo aceptado deja de estorbar — `PENDIENTE`
+
+**Hallazgo de la prueba manual (2026-12-01).** Al aceptar un candidato, marcar
+confiable o capturar un PU, la fila sigue apareciendo en la misma lista. La
+sensación es que “nunca termina uno”, aunque el trabajo sí se esté guardando.
+
+Requisitos:
+
+- Filtro por defecto **Pendientes** = conceptos que aún requieren decisión
+  (`dudoso`, `sin_match`; opcionalmente `manual` sin precio).
+- Al aceptar/confirmar/capturar, la fila **sale de Pendientes** de inmediato y
+  pasa a **Resueltos** (visible con un filtro/segmento aparte).
+- Contadores visibles y consistentes: `pendientes`, `resueltos`,
+  `sin precio`, `total`. Deben actualizarse al aceptar, sin recargar la sesión.
+- La corrección no se pierde al desaparecer de la lista: sigue en
+  `session_state["correcciones"]` y se puede reabrir para editarla o deshacerla.
+- Acción **Deshacer** (o “volver a pendientes”) por si se aceptó por error.
+- Si un concepto ya resuelto cambia por una corrección posterior (p. ej. se le
+  quita la clave), vuelve a Pendientes.
+
+Criterio de aceptación: aceptar 10 conceptos seguidos reduce el contador de
+pendientes en 10 y la lista ya no los muestra; el filtro Resueltos los conserva.
+
+### B-17 · Claridad del alcance de la IA: propuestos vs pendientes vs tope 200 — `PENDIENTE`
+
+**Hallazgo de la prueba manual (2026-12-01).** No queda claro si la IA está
+proponiendo los 200 conceptos o solo los que realmente considera cambiar; la
+lista parece no terminar.
+
+Comportamiento actual (verificado en `src/llm.py`):
+
+- La IA solo recibe conceptos en estado `dudoso` o `sin_match`; nunca los ya
+  confirmados.
+- `max_items` (default **200**) es un **tope por corrida**, no el total del
+  presupuesto. `lote` (default 8) es el tamaño de cada llamada.
+- Cada sugerencia puede aplicarse (`confirmado_ia`) o quedar solo como
+  propuesta visible en Revisión, según `confianza_minima` (default 0.85).
+
+Requisitos de UI:
+
+- Mostrar el universo explícito: `total` → `pendientes` → `enviados a IA` →
+  `sugerencias recibidas` → `aplicadas` → `quedan pendientes`.
+- Decir claramente si se alcanzó el tope de 200 y cuántos pendientes quedaron
+  fuera de esa corrida.
+- Progreso por lote durante la llamada (no solo “Consultando IA…”), con opción
+  de cancelar o continuar después.
+- Distinguir en la tabla: **propuesto por IA** vs **aplicado** vs **pendiente**.
+- No mezclar “200 propuestos” con “200 pendientes”: son cosas distintas.
+
+Criterio de aceptación: al terminar una corrida, la UI responde sin ambigüedad
+“la IA revisó X de Y pendientes, aplicó Z, quedan W”, y W excluye lo ya resuelto.
+
+### B-18 · Aliases locales y conceptos reutilizables — `PENDIENTE`
+
+**Decisión de sesión (2026-12-01):** va en **esta misma rama**
+(`feature/workbench-revision`), después de cerrar la prueba manual. **No crear
+ramas hijas.**
+
+Objetivo: que al aceptar un match o un costo, el sistema recuerde ese
+aprendizaje y lo reutilice cuando el mismo concepto vuelva a aparecer.
+
+Alcance propuesto, en orden:
+
+1. **Alias texto+unidad → clave existente.** El matcher consulta el alias antes
+   del fuzzy/IA y devuelve `metodo="alias"`. Ámbito: proyecto / cliente /
+   global. Acción explícita en la UI (“guardar como alias”).
+2. **Concepto local** (`LOCAL-xxxx`) con descripción, unidad, PU y, si aplica,
+   líneas de APU. El constructor ya soporta `manual`/`pu_manual`; falta la clave
+   local persistente.
+3. **Override de precio con vigencia** para una clave existente, separado del
+   alias. Mostrar siempre “precio local” vs “precio de catálogo”.
+4. **Exportación de propuestas** (Fase 2, `B-13`): el alias local es un borrador;
+   nada se escribe directo a `C:\Pontem_dev\costeo`. Costeo cura y publica.
+
+Reglas de diseño:
+
+- Llave = texto normalizado + unidad (nunca `id_entrada`, que cambia entre
+  presupuestos). El mismo texto en KG y TON no comparte alias.
+- Sin escritura automática en cada confirmación: opt-in y con ámbito, para no
+  llenar la base de basura.
+- Procedencia obligatoria: quién, cuándo, en qué presupuesto, origen humano/IA.
+- Revalidar contra el catálogo vigente; si la clave cambia o se deprecia, avisar
+  y no aplicar a ciegas.
+- Evitar cadenas/alias cíclicos y duplicados contra el canónico.
+
+**No implementar hasta que el usuario termine la prueba manual en curso.**
 
 ---
 
