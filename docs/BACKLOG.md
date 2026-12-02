@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-01 (B-16/B-17/B-18; prueba manual en curso)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-01 (B-16..B-20; prueba manual en curso)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -49,6 +49,8 @@ la especificación funcional o aquí, no existe.
 | B-16 | **Cola de revisión con progreso: lo aceptado deja de estorbar** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
 | B-17 | **Claridad del alcance de la IA (propuestos vs pendientes vs tope 200)** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
 | B-18 | **Aliases locales y conceptos reutilizables** | `PENDIENTE` | misma rama, después de cerrar la prueba; ver §3 |
+| B-19 | **Ver y ajustar el PU de los conceptos ya resueltos** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
+| B-20 | **Enviar APU/concepto como propuesta a la base general (costeo)** | `PENDIENTE` | requiere B-13/R-6/R-7; ver §3 |
 
 ---
 
@@ -368,6 +370,81 @@ Reglas de diseño:
 - Evitar cadenas/alias cíclicos y duplicados contra el canónico.
 
 **No implementar hasta que el usuario termine la prueba manual en curso.**
+
+### B-19 · Ver y ajustar el PU de los conceptos ya resueltos — `PENDIENTE`
+
+**Hallazgo de la prueba manual (2026-12-01).** Al aceptar un match, el usuario
+quiere **volver a ver el PU elegido y corregirlo** (ajustar precio, descripción,
+clave o desglose) sin tener que rebuscar entre la lista de pendientes.
+
+Lo que **sí** se puede hoy (verificado en el código):
+
+- Pestaña **Revisión** → columnas `PU catálogo`, `PU manual` y `PU efectivo`; el
+  `data_editor` permite editar **PU manual**, **Cantidad**, **Descripción** y
+  **Estado**. Editar el PU se guarda como `pu_manual` en `correcciones`.
+- Pestaña **Presupuesto** → muestra el `PU` e `Importe` por concepto (solo
+  lectura).
+- Pestaña **APU** → el **desglose es editable** (insumos/cantidades/costos) y
+  recalcula el PU; los overrides viajan al constructor.
+
+Lo que **falta** y da origen a este ítem:
+
+- No hay una **vista dedicada de Resueltos** que liste solo lo ya confirmado con
+  su **PU vigente** y permita ajustarlo ahí mismo. Hoy, si B-16 oculta los
+  resueltos de “Pendientes”, hay que ir a buscarlos con el filtro Estado.
+- No se puede **cambiar la clave** elegida desde la tabla de Revisión (solo
+  estado/PU/descripción/cantidad). Cambiar de clave exige sobreescribir.
+- **`PU catálogo` no es editable** a propósito (es el precio oficial): para
+  diferenciarlo, el ajuste debe quedar como `pu_manual` y mostrarse como
+  “precio local” vs “precio de catálogo” (enlaza con **B-18**, override de
+  precio).
+
+Requisitos:
+
+- Segmento **Resueltos** en Revisión con: concepto, clave, unidad, PU de
+  catálogo, PU efectivo, origen (humano/IA), y aviso si es outlier.
+- Acciones por fila: **Ajustar PU** (manual), **Cambiar clave**, **Editar APU**,
+  **Volver a pendientes**.
+- Mostrar siempre la diferencia `PU local` vs `PU catálogo` y el motivo del
+  ajuste (para auditoría y para B-18/B-20).
+- El ajuste **no** modifica la base general; es una corrección de sesión que luego
+  se puede convertir en propuesta (B-20).
+
+Criterio de aceptación: desde Resueltos se ajusta el PU de un concepto ya
+confirmado, se refleja en Presupuesto/Vista previa y se ve como “precio local”
+sin alterar el catálogo.
+
+### B-20 · Enviar APU/concepto como propuesta a la base general (costeo) — `PENDIENTE`
+
+**Hallazgo de la prueba manual (2026-12-01).** Desde la vista de ajuste (B-19),
+el usuario quiere **mandar el APU corregido o el concepto nuevo a la base de
+datos general**.
+
+Restricción de diseño (ver `docs/funciones_futuro.md` §7.2): **no se escribe
+directo al canónico** `C:\Pontem_dev\costeo`. El sistema emite una **propuesta**
+que costeo cura y publica. Esto reutiliza **B-13** (exportador) y los contratos
+**R-6/R-7**.
+
+Alcance:
+
+- Acción **“Proponer a la base general”** por concepto desde Resueltos/APU:
+  - Concepto existente con **APU corregido** → propuesta de actualización de APU.
+  - Concepto **nuevo/local** (`LOCAL-xxxx`, ver B-18) → propuesta de alta con
+    descripción, unidad, PU y desglose.
+- Empaquetar en el JSON de propuesta (meta + secciones) que ya define B-13;
+  validar antes de escribir y mostrar **resumen de lo que se propone**.
+- Estados de la propuesta visibles en la app: `borrador` → `exportada` →
+  `pendiente de curaduría`; nunca “publicada” desde este repo.
+- Procedencia obligatoria: quién, cuándo, presupuesto, origen humano/IA.
+- Idempotencia: no duplicar propuestas del mismo concepto/APU.
+
+Depende de: **B-13** (exportador), **R-6** (importador en costeo) y **R-7**
+(contrato con el formato del payload). Sin esos, la acción queda deshabilitada
+con un mensaje claro.
+
+Criterio de aceptación: se genera un JSON de propuesta válido para un APU
+corregido y para un concepto nuevo, sin tocar el canónico; costeo lo puede
+importar con su importador.
 
 ---
 
