@@ -359,21 +359,42 @@ if st.session_state["fase"] != "workbench":
                     st.write("Matcheando conceptos...")
                     matcher = Matcher(cliente=cost_client, umbral=umbral)
                     resultados = matcher.emparejar(conceptos)
+                    st.session_state["ia_stats"] = None
 
                     if usar_ia and _llm is not None:
                         pend = sum(1 for r in resultados
                                    if r["estado"] in ("dudoso", "sin_match"))
                         if pend:
-                            st.write(f"Consultando IA ({pend} conceptos)...")
+                            st.write(f"Consultando IA ({pend} pendientes)...")
                             try:
                                 from src.llm import aplicar_sugerencias
+                                ia_stats: dict = {}
                                 sugerencias = _llm.resolver(
-                                    resultados, buscar=matcher.candidatos_para_ia)
+                                    resultados, buscar=matcher.candidatos_para_ia,
+                                    stats=ia_stats)
                                 aplicadas = aplicar_sugerencias(
                                     resultados, cost_client, sugerencias,
                                     auto_aplicar=_llm_cfg.get("auto_aplicar", True),
                                     confianza_minima=_llm_cfg.get("confianza_minima", 0.85))
-                                st.write(f"✓ IA revisó {len(sugerencias)}, aplicó {aplicadas}")
+                                quedan = sum(1 for r in resultados
+                                             if r["estado"] in ("dudoso", "sin_match"))
+                                ia_stats.update(
+                                    sugerencias=len(sugerencias),
+                                    aplicadas=int(aplicadas),
+                                    no_aplicadas=max(0, len(sugerencias) - int(aplicadas)),
+                                    quedan=quedan,
+                                )
+                                st.session_state["ia_stats"] = ia_stats
+                                st.write(
+                                    f"✓ IA: {ia_stats['pendientes']} pendientes → "
+                                    f"{ia_stats['enviados']} enviados → "
+                                    f"{len(sugerencias)} sugerencias → "
+                                    f"{aplicadas} aplicadas → quedan {quedan}")
+                                if ia_stats.get("tope_alcanzado"):
+                                    st.warning(
+                                        f"Se alcanzó el tope de {ia_stats['tope']} "
+                                        f"por corrida; {ia_stats['sin_enviar']} "
+                                        "pendientes no se enviaron.")
                             except Exception as eia:
                                 st.warning(f"IA: {eia}")
 
@@ -460,7 +481,7 @@ st.header("🧭 Workbench de revisión")
 st.caption(
     f"**{st.session_state.get('archivo_nombre')}** · {resumen['total']} conceptos · "
     f"{resumen['con_precio']} con precio ({resumen['pct_con_precio']}%) · "
-    f"{resumen['dudosos']} dudosos · {resumen['sin_match']} sin match"
+    f"{resumen['pendientes']} pendientes · {resumen['resueltos']} resueltos"
 )
 
 m1, m2, m3, m4 = st.columns(4)
@@ -468,6 +489,35 @@ m1.metric("Conceptos", resumen["total"])
 m2.metric("Con precio", resumen["con_precio"])
 m3.metric("Dudosos", resumen["dudosos"])
 m4.metric("Sin match", resumen["sin_match"])
+
+# --- B-17: qué hizo la IA en el análisis (persistido, no solo en el spinner) ---
+ia_stats = st.session_state.get("ia_stats")
+if ia_stats:
+    with st.expander(
+            f"🤖 IA: {ia_stats.get('aplicadas', 0)} aplicadas de "
+            f"{ia_stats.get('sugerencias', 0)} sugerencias · "
+            f"{ia_stats.get('quedan', 0)} pendientes", expanded=False):
+        c_ia1, c_ia2, c_ia3, c_ia4, c_ia5 = st.columns(5)
+        c_ia1.metric("Pendientes", ia_stats.get("pendientes", 0))
+        c_ia2.metric("Enviados a IA", ia_stats.get("enviados", 0))
+        c_ia3.metric("Sugerencias", ia_stats.get("sugerencias", 0))
+        c_ia4.metric("Aplicadas", ia_stats.get("aplicadas", 0))
+        c_ia5.metric("Quedan", ia_stats.get("quedan", 0))
+        st.caption(
+            "La IA solo recibe conceptos **dudosos** o **sin match**. "
+            f"Tope por corrida: **{ia_stats.get('tope', 200)}**. "
+            "«Propuesto» (sugerencia con confianza baja) no es lo mismo que "
+            "«aplicado»; lo no aplicado sigue en Pendientes."
+        )
+        if ia_stats.get("tope_alcanzado"):
+            st.warning(
+                f"Se alcanzó el tope de {ia_stats.get('tope')} por corrida: "
+                f"{ia_stats.get('sin_enviar', 0)} pendientes no se enviaron "
+                "a la IA.")
+        if ia_stats.get("omitidos_sin_candidatos"):
+            st.info(
+                f"{ia_stats['omitidos_sin_candidatos']} pendientes no tenían "
+                "candidatos ni por búsqueda; hay que capturarlos a mano.")
 
 col_a, col_b, col_c, col_d = st.columns([2, 1, 1, 1])
 with col_a:
@@ -491,6 +541,7 @@ with col_c:
             st.session_state["resultados"] = nuevos
             st.session_state["tokens"] = tokens_resultados(nuevos)
             st.session_state["stats"] = matcher.stats_matcheo(nuevos)
+            st.session_state["ia_stats"] = None
             _borrar_vista()
             st.rerun()
         except Exception as e:
@@ -647,6 +698,13 @@ with tab_rev:
                         f"**Sugerido:** {res_sel.get('descripcion_sugerida', '')}  \n"
                         f"**Clave:** `{res_sel.get('clave_sugerida', '')}` · "
                         f"**Método:** {res_sel.get('metodo', '')}")
+            if res_sel.get("clave_ia"):
+                _conf_ia = float(res_sel.get("confianza_ia") or 0)
+                _aplicada = res_sel.get("estado") == "confirmado_ia"
+                _etq_ia = "aplicada al presupuesto" if _aplicada else "solo propuesta (sin aplicar)"
+                st.caption(
+                    f"🤖 IA ({_etq_ia}): clave `{res_sel.get('clave_ia')}` · "
+                    f"confianza {_conf_ia:.2f} · {res_sel.get('motivo_ia', '')}")
             if res_sel.get("aviso"):
                 st.warning(res_sel["aviso"])
 

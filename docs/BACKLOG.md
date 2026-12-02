@@ -47,7 +47,7 @@ la especificación funcional o aquí, no existe.
 | B-14 | Consumir la composición de cuadrillas de la canónica | `PENDIENTE` | depende de R-9 (ver §3) |
 | B-15 | **Workbench de revisión en la app (Fase 1)** | `HECHO` | rama `feature/workbench-revision`; ver §2 |
 | B-16 | **Cola de revisión con progreso: lo aceptado deja de estorbar** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
-| B-17 | **Claridad del alcance de la IA (propuestos vs pendientes vs tope 200)** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
+| B-17 | **Claridad del alcance de la IA (propuestos vs pendientes vs tope 200)** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
 | B-18 | **Aliases locales y conceptos reutilizables** | `PENDIENTE` | misma rama, después de cerrar la prueba; ver §3 |
 | B-19 | **Ver y ajustar el PU de los conceptos ya resueltos** | `PENDIENTE` | hallazgo de prueba 2026-12-01; ver §3 |
 | B-20 | **Enviar APU/concepto como propuesta a la base general (costeo)** | `PENDIENTE` | requiere B-13/R-6/R-7; ver §3 |
@@ -318,7 +318,7 @@ segmento + huella de filas para no mezclar ediciones cuando cambia la lista.
 Tests: `test_cola_revision` en `tests/test_workbench.py`; suite completa en
 verde.
 
-### B-17 · Claridad del alcance de la IA: propuestos vs pendientes vs tope 200 — `PENDIENTE`
+### B-17 · Claridad del alcance de la IA: propuestos vs pendientes vs tope 200 — `HECHO`
 
 **Hallazgo de la prueba manual (2026-12-01).** No queda claro si la IA está
 proponiendo los 200 conceptos o solo los que realmente considera cambiar; la
@@ -346,6 +346,15 @@ Requisitos de UI:
 
 Criterio de aceptación: al terminar una corrida, la UI responde sin ambigüedad
 “la IA revisó X de Y pendientes, aplicó Z, quedan W”, y W excluye lo ya resuelto.
+
+**Implementado (2026-12-01).** `ClienteLLM.resolver(..., stats=dict)` llena
+`pendientes`, `enviados`, `sin_enviar`, `tope`, `tope_alcanzado`,
+`omitidos_sin_candidatos` y `sugerencias` (retrocompatible). `app.py` persiste
+esos contadores en `session_state["ia_stats"]` y los muestra en el workbench con
+un expander: `Pendientes → Enviados a IA → Sugerencias → Aplicadas → Quedan`,
+con aviso si se alcanzó el tope y aviso de pendientes sin candidatos. En la tabla
+de Revisión, lo **propuesto** por IA sin aplicar se distingue de lo **aplicado**
+(`confirmado_ia`). Tests: `test_ia_stats`; suite completa en verde.
 
 ### B-18 · Aliases locales y conceptos reutilizables — `PENDIENTE`
 

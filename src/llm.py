@@ -259,7 +259,8 @@ class ClienteLLM:
             return []
 
     # -- resolución -----------------------------------------------------
-    def resolver(self, resultados: list[dict], buscar=None) -> list[dict]:
+    def resolver(self, resultados: list[dict], buscar=None,
+                 stats=None) -> list[dict]:
         """Resuelve los conceptos dudosos/sin match. Devuelve sugerencias.
 
         Args:
@@ -269,15 +270,31 @@ class ClienteLLM:
                 puede juzgarlos semánticamente aunque el matcher no confíe en
                 ellos. Sin `buscar`, esos conceptos quedan fuera del alcance
                 de la IA (comportamiento anterior).
+            stats: dict opcional que se rellena con contadores de la corrida
+                para que la UI explique qué hizo la IA (B-17):
+                `pendientes`, `enviados`, `sin_enviar`, `tope`,
+                `tope_alcanzado`, `omitidos_sin_candidatos`, `sugerencias`.
         """
+        if stats is None:
+            stats = {}
+        stats.clear()
+        tope = int(self.cfg.get("max_items", 200) or 200)
+        stats.update(pendientes=0, enviados=0, sin_enviar=0, tope=tope,
+                     tope_alcanzado=False, omitidos_sin_candidatos=0,
+                     sugerencias=0)
+
         if not self.disponible:
             return []
 
         # candidatos por id de entrada
+        dudosos = [r for r in resultados
+                   if r.get("estado") in ("dudoso", "sin_match")]
+        stats["pendientes"] = len(dudosos)
+
         pendientes = []
-        for r in resultados:
-            if r.get("estado") not in ("dudoso", "sin_match"):
-                continue
+        for r in dudosos:
+            if len(pendientes) >= tope:
+                break
             cands = r.get("candidatos") or []
             if not cands and buscar is not None:
                 try:
@@ -288,10 +305,14 @@ class ClienteLLM:
                 if cands:
                     r["candidatos_busqueda"] = True  # trazabilidad en Revision
             if not cands:
+                stats["omitidos_sin_candidatos"] += 1
                 continue
             pendientes.append(r)
-            if len(pendientes) >= self.cfg.get("max_items", 200):
-                break
+
+        stats["enviados"] = len(pendientes)
+        stats["sin_enviar"] = max(0, len(dudosos) - len(pendientes))
+        stats["tope_alcanzado"] = bool(
+            len(dudosos) > len(pendientes) and len(pendientes) >= tope)
 
         if not pendientes:
             return []
@@ -327,6 +348,7 @@ class ClienteLLM:
         if not sugerencias and self.ultimo_error:
             raise RuntimeError(f"IA sin resultados — {self.ultimo_error}")
 
+        stats["sugerencias"] = len(sugerencias)
         return sugerencias
 
 

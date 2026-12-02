@@ -44,6 +44,7 @@ from src.workbench import (  # noqa: E402
     tabla_revision,
     tokens_resultados,
 )
+from src.llm import ClienteLLM  # noqa: E402
 
 RAIZ = Path(__file__).resolve().parents[1]
 PLANTILLA = RAIZ / "plantillas" / "machote.xlsx"
@@ -330,6 +331,64 @@ def test_cola_revision():
           f"solo CIM-02 queda pendiente: {resumen['pendientes']}")
 
 
+# ---------------------------------------------------------------------------
+# 10. B-17: contadores de la corrida de IA
+# ---------------------------------------------------------------------------
+
+class _LLMFake(ClienteLLM):
+    """Cliente sin red: una sugerencia por item enviado."""
+
+    def __init__(self, max_items=200):
+        self.cfg = {"max_items": max_items, "lote": 8, "max_candidatos": 8}
+        self.provider = "fake"
+        self.model = "fake"
+        self.base_url = "http://fake"
+        self.api_key = "fake"
+        self.ultimo_error = ""
+
+    def _llamar(self, items):
+        return [{"id": it["id"], "clave": None, "confianza": 0.1,
+                 "motivo": "prueba"} for it in items]
+
+
+def _fila_ia(id_, estado, cands):
+    return {"id_entrada": id_, "concepto_entrada": "x",
+            "unidad_entrada": "M2", "cantidad": 1,
+            "estado": estado, "candidatos": cands}
+
+
+def test_ia_stats():
+    print("\n10. B-17: la IA reporta pendientes, enviados y sin enviar")
+    filas = [
+        _fila_ia("A", "dudoso", [{"clave": "C1"}]),
+        _fila_ia("B", "dudoso", [{"clave": "C1"}]),
+        _fila_ia("C", "sin_match", [{"clave": "C1"}]),
+        _fila_ia("D", "confirmado", [{"clave": "C1"}]),
+    ]
+    llm = _LLMFake(max_items=2)
+    stats: dict = {}
+    sug = llm.resolver(filas, stats=stats)
+    check(stats["pendientes"] == 3, f"pendientes = A,B,C: {stats}")
+    check(stats["enviados"] == 2, f"enviados = 2 (tope): {stats}")
+    check(stats["sin_enviar"] == 1, f"sin_enviar = 1: {stats}")
+    check(stats["tope_alcanzado"] is True, f"tope alcanzado: {stats}")
+    check(len(sug) == 2, f"una sugerencia por enviado: {len(sug)}")
+
+    filas2 = [
+        _fila_ia("A", "dudoso", [{"clave": "C1"}]),
+        _fila_ia("E", "sin_match", []),
+        _fila_ia("F", "confirmado", [{"clave": "C1"}]),
+    ]
+    llm2 = _LLMFake(max_items=200)
+    stats2: dict = {}
+    llm2.resolver(filas2, stats=stats2)
+    check(stats2["pendientes"] == 2, f"pendientes = A,E: {stats2}")
+    check(stats2["enviados"] == 1, f"enviados solo A: {stats2}")
+    check(stats2["omitidos_sin_candidatos"] == 1,
+          f"E omitido por falta de candidatos: {stats2}")
+    check(stats2["tope_alcanzado"] is False, f"sin tope: {stats2}")
+
+
 def main():
     print("=== PRUEBAS DEL WORKBENCH ===")
     test_correcciones_basicas()
@@ -341,6 +400,7 @@ def main():
     test_overrides_para_constructor()
     test_vista_previa_y_hojas()
     test_cola_revision()
+    test_ia_stats()
 
     print("\n" + "=" * 50)
     if FALLOS:
