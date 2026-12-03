@@ -3,7 +3,7 @@ app.py — Workbench de presupuestación PONTEM (Streamlit).
 
 Cambio de flujo (rama feature/workbench-revision):
 
-    1. Se sube la entrada y se matchea.
+    1. Se sube la entrada y se compara.
     2. TODO se revisa y corrige en la app: las hojas del libro se muestran
        antes de exportar (Presupuesto, Insumos, Cuadrillas, Variables,
        Revisión y cada APU).
@@ -212,7 +212,7 @@ with st.sidebar:
         iva = st.number_input("% IVA", min_value=0.0, max_value=1.0,
                               value=0.16, step=0.01, format="%.2f")
         umbral = st.slider("Umbral de match", min_value=30, max_value=90,
-                           value=55, help="Score mínimo para marcar un match como 'confirmado'. 55-70 recomendado.")
+                           value=55, help="Score mínimo para marcar una coincidencia como 'confirmada'. 55-70 recomendado.")
 
     st.divider()
     st.subheader("🤖 IA (opcional)")
@@ -221,7 +221,7 @@ with st.sidebar:
         _llm_cfg = cargar_config_llm(str(SCRIPT_DIR / "config.yaml"))
         _llm = ClienteLLM(_llm_cfg)
         st.caption(_llm.estado())
-        usar_ia = st.checkbox("Usar IA para dudosos / sin match", value=False,
+        usar_ia = st.checkbox("Usar IA para dudosos / sin coincidencia", value=False,
                               disabled=not _llm.disponible,
                               help="Resuelve los conceptos dudosos con DeepSeek/OpenRouter. Requiere .env con API key.")
     except Exception:
@@ -357,7 +357,7 @@ if st.session_state["fase"] != "workbench":
                     else:
                         st.warning("Sin BD canónica: los APUs/Insumos quedarán vacíos.")
 
-                    st.write("Matcheando conceptos...")
+                    st.write("Comparando conceptos...")
                     matcher = Matcher(cliente=cost_client, umbral=umbral)
                     resultados = matcher.emparejar(conceptos)
                     st.session_state["ia_stats"] = None
@@ -489,7 +489,7 @@ m1, m2, m3, m4 = st.columns(4)
 m1.metric("Conceptos", resumen["total"])
 m2.metric("Con precio", resumen["con_precio"])
 m3.metric("Dudosos", resumen["dudosos"])
-m4.metric("Sin match", resumen["sin_match"])
+m4.metric("Sin coincidencia", resumen["sin_match"])
 
 # --- B-17: qué hizo la IA en el análisis (persistido, no solo en el spinner) ---
 ia_stats = st.session_state.get("ia_stats")
@@ -505,7 +505,7 @@ if ia_stats:
         c_ia4.metric("Aplicadas", ia_stats.get("aplicadas", 0))
         c_ia5.metric("Quedan", ia_stats.get("quedan", 0))
         st.caption(
-            "La IA solo recibe conceptos **dudosos** o **sin match**. "
+            "La IA solo recibe conceptos **dudosos** o **sin coincidencia**. "
             f"Tope por corrida: **{ia_stats.get('tope', 200)}**. "
             "«Propuesto» (sugerencia con confianza baja) no es lo mismo que "
             "«aplicado»; lo no aplicado sigue en Pendientes."
@@ -534,10 +534,10 @@ with col_b:
         actualizar_vista()
         st.rerun()
 with col_c:
-    if st.button("🔄 Re-matchear", use_container_width=True,
-                 help="Vuelve a correr el matcher con el umbral actual (conserva correcciones)."):
+    if st.button("🔄 Volver a comparar", use_container_width=True,
+                 help="Vuelve a comparar los conceptos con el umbral actual (conserva correcciones)."):
         try:
-            with st.spinner("Re-matcheando..."):
+            with st.spinner("Volviendo a comparar..."):
                 nuevos = matcher.emparejar(st.session_state["conceptos"])
             st.session_state["resultados"] = nuevos
             st.session_state["tokens"] = tokens_resultados(nuevos)
@@ -546,7 +546,7 @@ with col_c:
             _borrar_vista()
             st.rerun()
         except Exception as e:
-            st.error(f"No se pudo re-matchear: {e}")
+            st.error(f"No se pudo volver a comparar: {e}")
 with col_d:
     if st.button("🆕 Nueva sesión", use_container_width=True):
         nueva_sesion()
@@ -555,6 +555,117 @@ if not vista_path:
     # Primera entrada al workbench: la vista del libro es la pantalla base.
     actualizar_vista()
     st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# B-21 (opción 2): abrir el APU del concepto seleccionado en un modal
+# ---------------------------------------------------------------------------
+
+def _guardar_apu_correccion(tok: str, lineas: dict, usar_pu: bool, pu: float):
+    """Guarda desglose + PU local de un concepto en las correcciones de sesión."""
+    corr = dict(st.session_state.get("correcciones") or {})
+    actual = dict(corr.get(tok) or {})
+    if lineas:
+        actual["lineas"] = lineas
+    else:
+        actual.pop("lineas", None)
+    if usar_pu:
+        actual["pu_manual"] = round(float(pu), 4)
+    else:
+        actual.pop("pu_manual", None)
+    actual = {k: v for k, v in actual.items() if v is not None}
+    if actual:
+        corr[tok] = actual
+    else:
+        corr.pop(tok, None)
+    st.session_state["correcciones"] = corr
+
+
+def _lineas_desde_editor(df_edit, apu, lineas_actuales: dict) -> dict:
+    """Traduce lo editado en la tabla de desglose a {linea: {cantidad, costo}}."""
+    lineas_nuevas = {k: dict(v) for k, v in (lineas_actuales or {}).items()}
+    insumos = apu.get("insumos") or []
+    for _, fila in df_edit.iterrows():
+        try:
+            i = int(fila["#"])
+        except (TypeError, ValueError):
+            continue
+        base = insumos[i] if 0 <= i < len(insumos) else {}
+        clave_linea = str(i)
+        actual_linea = dict(lineas_nuevas.get(clave_linea) or {})
+        cant = fila.get("Cantidad")
+        if cant is not None and not pd.isna(cant):
+            if abs(float(cant) - float(base.get("cantidad", 0) or 0)) > 1e-9:
+                actual_linea["cantidad"] = float(cant)
+        costo = fila.get("Costo unit.")
+        if costo is not None and not pd.isna(costo):
+            if abs(float(costo) - float(base.get("costo", 0) or 0)) > 1e-9:
+                actual_linea["costo"] = float(costo)
+        if actual_linea:
+            lineas_nuevas[clave_linea] = actual_linea
+    return lineas_nuevas
+
+
+@st.dialog("🧾 APU del concepto", width="large")
+def dialogo_apu(tok: str):
+    res = next((r for r in resultados if r.get("_token") == tok), None)
+    if res is None:
+        st.error("No se encontró el concepto.")
+        return
+    apu = apus.get(tok)
+    st.markdown(f"**{res.get('id_entrada', '')}** · {res.get('concepto_entrada', '')}")
+    st.caption(
+        f"Clave `{res.get('clave_sugerida', '')}` · "
+        f"Estado **{ETIQUETAS_ESTADO.get(res.get('estado', ''), res.get('estado', ''))}** · "
+        f"Unidad {res.get('unidad_sugerida') or res.get('unidad_entrada', '')} · "
+        f"Cantidad {float(res.get('cantidad') or 0):,.2f}")
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("PU catálogo", f"${float(res.get('pu_sugerido') or 0):,.2f}")
+    m2.metric("PU efectivo", f"${_num(df_rev.loc[tok, 'pu_efectivo']):,.2f}")
+    m3.metric("Importe", f"${_num(df_rev.loc[tok, 'importe']):,.2f}")
+
+    lineas_actuales = dict((correcciones.get(tok) or {}).get("lineas") or {})
+    lineas_nuevas = lineas_actuales
+    if apu:
+        df_apu = tabla_desglose(apu, proyecto)
+        df_edit = st.data_editor(
+            df_apu, use_container_width=True, height=320, num_rows="fixed",
+            key=f"dlg_apu_{tok}",
+            disabled=["#", "Tipo", "Clave", "Descripción", "Unidad", "Importe",
+                      "Origen"],
+            column_config={
+                "Cantidad": st.column_config.NumberColumn(format="%.4f",
+                                                          min_value=0.0),
+                "Costo unit.": st.column_config.NumberColumn(format="$%.2f",
+                                                             min_value=0.0),
+                "Importe": st.column_config.NumberColumn(format="$%.2f"),
+            },
+        )
+        lineas_nuevas = _lineas_desde_editor(df_edit, apu, lineas_actuales)
+    else:
+        st.info("Este concepto no tiene desglose de APU (concepto manual o sin "
+                "coincidencia). Puedes ajustar el PU local aquí abajo.")
+
+    tiene_pu = (correcciones.get(tok) or {}).get("pu_manual") is not None
+    usar_pu = st.checkbox("Ajustar PU local (no cambia el catálogo)",
+                          value=tiene_pu, key=f"dlg_usar_pu_{tok}")
+    pu_actual = _num((correcciones.get(tok) or {}).get("pu_manual"))
+    pu_local = st.number_input(
+        "PU local ($)", min_value=0.0, value=pu_actual, step=1.0, format="%.2f",
+        disabled=not usar_pu, key=f"dlg_pu_{tok}")
+
+    b1, b2 = st.columns(2)
+    with b1:
+        if st.button("💾 Guardar", type="primary", use_container_width=True,
+                     key=f"dlg_guardar_{tok}"):
+            _guardar_apu_correccion(tok, lineas_nuevas, usar_pu, pu_local)
+            st.toast("Cambios del APU guardados.")
+            st.rerun()
+    with b2:
+        if st.button("Cerrar", use_container_width=True, key=f"dlg_cerrar_{tok}"):
+            st.rerun()
+
 
 tab_rev, tab_pres, tab_apu, tab_hojas, tab_val, tab_exp = st.tabs([
     "📋 Revisión", "💰 Presupuesto", "🧾 APU", "📚 Hojas del libro",
@@ -586,7 +697,7 @@ with tab_rev:
         ["⏳ Pendientes", "✅ Resueltos", "📋 Todos"],
         index=0, horizontal=True,
         key="segmento_revision", label_visibility="collapsed",
-        help="Pendientes = dudosos y sin match. Al aceptar, la fila pasa a Resueltos.",
+        help="Pendientes = dudosos y sin coincidencia. Al aceptar, la fila pasa a Resueltos.",
     )
     clave_segmento = {"⏳ Pendientes": "pend", "✅ Resueltos": "res",
                       "📋 Todos": "todos"}[segmento]
@@ -708,6 +819,11 @@ with tab_rev:
                     f"confianza {_conf_ia:.2f} · {res_sel.get('motivo_ia', '')}")
             if res_sel.get("aviso"):
                 st.warning(res_sel["aviso"])
+
+            if st.button("🧾 Abrir APU de este concepto", key=f"abrir_apu_{tok_sel}",
+                         help="Abre el desglose del APU y el PU local en una ventana "
+                              "para verlo y guardarlo."):
+                dialogo_apu(tok_sel)
 
             candidatos = res_sel.get("candidatos") or []
             if candidatos:

@@ -2,13 +2,13 @@
 constructor.py
 ==============
 Construye el archivo .xlsx de salida a partir de la plantilla base,
-los datos del proyecto y los resultados del matcheo.
+los datos del proyecto y los resultados de la comparación.
 
 Flujo:
 1. Copiar plantillas/machote.xlsx → salidas/<timestamp>/presupuesto.xlsx
 2. Llenar Variables con datos del proyecto
 3. Escribir Insumos (tabla maestra con fórmulas)
-4. Escribir Revision (resultados del matcheo)
+4. Escribir Revision (resultados de la comparación)
 5. Crear APU_<id> dinámicos (para conceptos desglosados)
 6. Llenar Presupuesto con VLOOKUP → Insumos
 7. Crear Explosion (BOM — explosión de insumos)
@@ -514,10 +514,10 @@ class Constructor:
         ws.freeze_panes = "A5"
 
     def escribir_revision(self, resultados_matcheo: list[dict]):
-        """Crea la hoja Revision con los resultados del matcheo.
+        """Crea la hoja Revision con los resultados de la comparación.
 
         El usuario puede editar esta hoja para:
-        - Confirmar/rechazar matches
+        - Confirmar/rechazar coincidencias
         - Marcar conceptos como 'desglosar APU' (S/N)
         """
         if "Revision" in self.wb.sheetnames:
@@ -531,7 +531,7 @@ class Constructor:
         n_cols = 15 if tiene_ia else 10
         n_cols += 5
 
-        merge_y_escribir(ws, f"A1:{col_letra(n_cols)}1", "REVISIÓN DE MATCHEO — Confirmar antes de construir",
+        merge_y_escribir(ws, f"A1:{col_letra(n_cols)}1", "REVISIÓN DE COMPARACIÓN — Confirmar antes de construir",
                          font=font_titulo_blanco, fill=fill_azul_oscuro, alignment=align_center)
         for c in range(1, n_cols + 1):
             ws.cell(row=1, column=c).fill = fill_azul_oscuro

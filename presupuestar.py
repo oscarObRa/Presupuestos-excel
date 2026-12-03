@@ -9,7 +9,7 @@ Uso:
 Flujo:
     1. Escoger archivo de entrada (.xlsx con el catálogo de conceptos)
     2. Ingresar datos del proyecto y variables de precio
-    3. La app indexa, matchea y construye el presupuesto automáticamente
+    3. La app indexa, compara y construye el presupuesto automáticamente
     4. El resultado se guarda en la misma carpeta del archivo origen
 """
 
@@ -251,13 +251,13 @@ def main(
     revision = typer.prompt("  Revisión", default="R01")
 
     console.print()
-    console.print("  [bold]Variables de precio y matcheo:[/]")
+    console.print("  [bold]Variables de precio y comparación:[/]")
     ind_campo = float(typer.prompt("    % Indirectos de campo", default="0.14"))
     ind_oficina = float(typer.prompt("    % Indirectos de oficina", default="0.05"))
     financiamiento = float(typer.prompt("    % Financiamiento", default="0.0135"))
     utilidad = float(typer.prompt("    % Utilidad", default="0.08"))
     iva = float(typer.prompt("    % IVA", default="0.16"))
-    console.print("    [dim]Umbral: score minimo para marcar un match como 'confirmado'.[/]")
+    console.print("    [dim]Umbral: score mínimo para marcar una coincidencia como 'confirmada'.[/]")
     console.print("    [dim]  55-70: recomendado (buen balance)[/]")
     console.print("    [dim]  >80: estricto (marca mas como dudoso, pero el presupuesto igual se llena)[/]")
     umbral_fuzzy = int(typer.prompt("    Umbral (0-100)", default="55"))
@@ -282,15 +282,15 @@ def main(
     titulo("MATCHEO DE CONCEPTOS")
     console.print("  [dim]Comparando contra el catalogo PONTEM...[/]\n")
 
-    paso(1, "Matcheando conceptos...")
+    paso(1, "Comparando conceptos...")
     matcher = Matcher(cliente=cost_client, umbral=umbral_fuzzy, piso=40)
     resultados = matcher.emparejar(conceptos_entrada)
     stats = matcher.stats_matcheo(resultados)
     ok(f"{stats['exactos']} exactos, {stats['oficiales']} oficiales, "
-       f"{stats['fuzzy']} fuzzy, {stats['llm']} IA, {stats['sin_match']} sin match "
+       f"{stats['fuzzy']} fuzzy, {stats['llm']} IA, {stats['sin_match']} sin coincidencia "
        f"({stats['pct_confirmados']}% confirmados)")
 
-    # ---- IA opcional para dudosos / sin match ----
+    # ---- IA opcional para dudosos / sin coincidencia ----
     try:
         from src.llm import cargar_config_llm, ClienteLLM, aplicar_sugerencias
         llm_cfg = cargar_config_llm(str(SCRIPT_DIR / "config.yaml"))
@@ -299,7 +299,7 @@ def main(
         if pendientes_ia:
             console.print(f"  [dim]{llm.estado()}[/]")
             usar_ia = typer.confirm(
-                f"  ¿Usar IA para resolver {pendientes_ia} conceptos dudosos/sin match?",
+                f"  ¿Usar IA para resolver {pendientes_ia} conceptos dudosos/sin coincidencia?",
                 default=False,
             )
             if usar_ia:
@@ -322,7 +322,7 @@ def main(
     # Mostrar tabla de revisión
     if resultados:
         console.print()
-        table = Table(title="Resultados del matcheo", show_lines=False, width=100)
+        table = Table(title="Resultados de la comparación", show_lines=False, width=100)
         table.add_column("ID", style="dim", width=10, no_wrap=True)
         table.add_column("Concepto", width=38)
         table.add_column("Und", width=5)
@@ -336,7 +336,7 @@ def main(
                 "confirmado": "[bold green]confirmado[/]",
                 "confirmado_ia": "[bold green]confirmado_ia[/]",
                 "dudoso": "[bold yellow]dudoso[/]",
-                "sin_match": "[bold red]sin_match[/]",
+                "sin_match": "[bold red]sin coincidencia[/]",
             }
             table.add_row(
                 r["id_entrada"],

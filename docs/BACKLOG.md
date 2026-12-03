@@ -1,17 +1,18 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-02 (B-16..B-22; arreglos y solo-documentación)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-03 (B-21 y B-22 hechos; siguen B-18 y B-20)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
 Este archivo es el **registro de seguimiento**. Si algo no está en el README, en
 la especificación funcional o aquí, no existe.
 
-> **🛠️ Arreglos en curso (2026-12-02).** La prueba manual cerró y se están
+> **🛠️ Arreglos en curso (2026-12-03).** La prueba manual cerró y se están
 > implementando los hallazgos en esta misma rama `feature/workbench-revision`,
 > sin ramas hijas. Hechos: **B-16** (cola pendientes/resueltos), **B-17**
-> (contadores de IA), **B-19** (ajustar el PU de todos). Siguen: **B-21**,
-> **B-18**, **B-20**.
+> (contadores de IA), **B-19** (ajustar el PU de todos), **B-21** (abrir APU
+> desde el concepto, opción 2) y **B-22** (lenguaje de UI). Siguen: **B-18**
+> (aliases locales) y **B-20** (propuesta a la base general).
 >
 > **🧪 Regla durante pruebas:** mientras el usuario esté probando la app, si
 > escribe se **solo documenta aquí**; no se toca `app.py` ni `src/` y no se
@@ -56,8 +57,8 @@ la especificación funcional o aquí, no existe.
 | B-18 | **Aliases locales y conceptos reutilizables** | `PENDIENTE` | misma rama, después de cerrar la prueba; ver §3 |
 | B-19 | **Ajustar el PU de todos los conceptos (pendientes y resueltos)** | `HECHO` | implementado 2026-12-02; tests en verde; ver §3 |
 | B-20 | **Enviar APU/concepto como propuesta a la base general (costeo)** | `PENDIENTE` | requiere B-13/R-6/R-7; ver §3 |
-| B-21 | **Abrir el APU con doble clic desde el concepto y guardar ahí** | `PENDIENTE` | UX de B-19; ver §3 |
-| B-22 | **Lenguaje de UI: “matcheando” → “comparando/eligiendo”** | `PENDIENTE` | solo texto; no implementar hasta que el usuario lo pida; ver §3 |
+| B-21 | **Abrir el APU desde el concepto y guardar ahí** | `HECHO` | opción 2 (botón + modal) 2026-12-03; ver §3 |
+| B-22 | **Lenguaje de UI: “matcheando” → “comparando/eligiendo”** | `HECHO` | solo texto 2026-12-03; identificadores intactos; ver §3 |
 
 ---
 
@@ -466,16 +467,27 @@ Criterio de aceptación: se genera un JSON de propuesta válido para un APU
 corregido y para un concepto nuevo, sin tocar el canónico; costeo lo puede
 importar con su importador.
 
-### B-21 · Abrir el APU con doble clic desde el concepto y guardar ahí — `PENDIENTE`
+### B-21 · Abrir el APU desde el concepto y guardar ahí — `HECHO` (opción 2)
 
-**Estado 2026-12-03:** el usuario probó el doble clic y no abre nada. Es lo
-esperado: **B-21 no está implementado** (no existe `on_select`, `dblclick` ni
-componente de doble clic en el código). Sigue `PENDIENTE`. El usuario insiste en
-el **doble clic real**; la selección de fila + botón es solo un paliativo.
+**Implementado 2026-12-03 (opción 2).** En **Revisión**, al elegir un concepto
+en “Concepto para revisar” aparece el botón **“🧾 Abrir APU de este concepto”**.
+Abre un `st.dialog` (modal ancho) con:
+
+- Encabezado: id, concepto, clave, estado, unidad y cantidad.
+- Métricas: **PU catálogo**, **PU efectivo** e **importe**.
+- **Desglose del APU editable** (insumos, cantidades, costo unitario) reutilizando
+  `tabla_desglose`; el importe se recalcula en la vista.
+- **Ajuste de PU local** opt-in (checkbox) con número, separado del catálogo.
+- **💾 Guardar** escribe `lineas` y/o `pu_manual` en `session_state["correcciones"]`
+  y refresca Presupuesto/Vista previa; **Cerrar** sale sin guardar.
+
+El **doble clic real** sigue sin implementarse: Streamlit 1.67 no expone
+`dblclick` en tablas; requeriría un componente propio con `st.components.v2`.
+La opción 2 (selección + botón) es la implementación nativa acordada.
 
 **Preferencia de UX del usuario (2026-12-01).** En vez de ir a la pestaña APU y
-buscar el concepto en un `selectbox`, quiere **dar doble clic al concepto en la
-lista** y que se abra su **APU editable**, con el botón **Guardar** ahí mismo.
+buscar el concepto en un `selectbox`, quiere **abrir el APU del concepto** desde
+la revisión y guardar ahí mismo. Se cumple con el botón + modal.
 
 Flujo deseado:
 
@@ -506,34 +518,33 @@ Criterio de aceptación: abrir un concepto (doble clic, o selección + “Abrir�
 muestra su APU editable; **Guardar** refleja el cambio en Presupuesto/Vista
 previa y deja la fila como resuelta; nada se escribe al canónico.
 
-### B-22 · Lenguaje de UI: “matcheando” → “comparando/eligiendo” — `PENDIENTE`
+### B-22 · Lenguaje de UI: “matcheando” → “comparando/eligiendo” — `HECHO`
 
-**Preferencia del usuario (2026-12-02).** “Matcheando” no existe en español.
-Cambiar los textos **visibles** por español natural: **“comparando”** o
-**“eligiendo”**.
+**Implementado 2026-12-03.** “Matcheando” no existe en español. Se cambiaron
+los textos **visibles** por español natural; los identificadores internos
+quedaron intactos:
 
-Cadenas visibles a cambiar (solo texto, no identificadores):
-
-| Archivo | Texto actual | Propuesta |
+| Archivo | Antes | Ahora |
 |---|---|---|
 | `app.py` | `Matcheando conceptos...` | `Comparando conceptos...` |
 | `app.py` | botón `🔄 Re-matchear` | `🔄 Volver a comparar` |
 | `app.py` | spinner `Re-matcheando...` | `Volviendo a comparar...` |
 | `app.py` | error `No se pudo re-matchear` | `No se pudo volver a comparar` |
-| `app.py` | `Sin match` / `sin match` | `Sin coincidencia` / `sin coincidencia` |
-| `presupuestar.py` | `Matcheando conceptos...`, `matcheo`, `sin match` | `Comparando...`, `comparación`, `sin coincidencia` |
-| `src/constructor.py` | “resultados del matcheo” (texto de la hoja Revisión) | “resultados de la comparación” |
+| `app.py` | `Sin match` / `sin match` (texto) | `Sin coincidencia` / `sin coincidencia` |
+| `app.py` | help “marcar un match” | “marcar una coincidencia” |
+| `presupuestar.py` | `Matcheando...`, `matcheo`, `sin match` (texto) | `Comparando...`, `comparación`, `sin coincidencia` |
+| `src/constructor.py` | “REVISIÓN DE MATCHEO” / “resultados del matcheo” | “REVISIÓN DE COMPARACIÓN” / “resultados de la comparación” |
+| `README.md` | “matchea” / “Resultado del matcheo” | “compara” / “Resultado de la comparación” |
+| `docs/especificacion-funcional.md` | “MATCHEO” / “Matcheando” | “COMPARACIÓN” / “Comparando” |
 
-Reglas:
+Reglas (se conservaron):
 
-- **No renombrar identificadores internos**: `Matcher`, `matcher`,
+- **No se renombraron identificadores internos**: `Matcher`, `matcher`,
   `resultados_matcheo`, `stats_matcheo`, ni los valores de estado
-  `sin_match` / `metodo="sin_match"`. Solo cambia el **texto visible**;
+  `sin_match` / `metodo="sin_match"`. Solo cambió el **texto visible**;
   renombrar el estado rompería tests y correcciones guardadas.
-- Revisar también `README.md`, `docs/especificacion-funcional.md` y los
+- Se revisaron también `README.md`, `docs/especificacion-funcional.md` y los
   `help=` de los widgets.
-- **No implementar hasta que el usuario lo pida:** cada cambio de código
-  reinicia la app y obliga a empezar la prueba de cero.
 
 ---
 

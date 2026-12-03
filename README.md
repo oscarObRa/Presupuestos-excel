@@ -24,7 +24,7 @@ El resultado es un libro de Excel autocontenido, con dependencias encadenadas en
 3. **Indexación del catálogo**: carga e indexa `costos_unitarios/catalogo_costos.json`.
 4. **Lectura de entrada**: procesa un `.xlsx` con columnas `id`, `concepto`, `unidad`, `cantidad`.
 5. **Lectura FASAR**: extrae parámetros, categorías y cuadrillas del archivo de cálculo FASAR.
-6. **Emparejamiento automático**: matchea cada concepto de entrada contra el catálogo PONTEM (exacto, fuzzy y opcionalmente con LLM).
+6. **Emparejamiento automático**: compara cada concepto de entrada contra el catálogo PONTEM (exacto, fuzzy y opcionalmente con LLM).
 7. **Construcción del libro**: escribe las hojas `Presupuesto`, `Variables`, `Insumos`, `Categorías`, `Cuadrillas`, `APU_<id>` y `Revisión`.
 8. **Validación**: revisa integridad de fórmulas, referencias y totales antes de la entrega.
 9. **Archivo único de salida**: `salidas/<timestamp>/presupuesto.xlsx`.
@@ -41,7 +41,7 @@ El resultado es un libro de Excel autocontenido, con dependencias encadenadas en
 | **Categorías** | Cálculo FASAR de costos por categoría de mano de obra, ligado a `Variables`. |
 | **Cuadrillas** | Composición de cuadrillas (categorías + cantidades) y su $/jornal calculado con fórmulas. |
 | **APU_\<id\>** | Desglose completo de cada concepto: insumos, cantidades, desperdicio, importe, costo directo, `PU DE VENTA` y `PU OFICIAL (CATALOGO)`. |
-| **Revisión** | Resultado del matcheo: clave sugerida, score, método, estado, columna para marcar desglose de APU y la **trazabilidad del precio**: `PU oficial`, `PU APU`, `Dif. %`, `Origen precio`, `Fuente desglose`. |
+| **Revisión** | Resultado de la comparación: clave sugerida, score, método, estado, columna para marcar desglose de APU y la **trazabilidad del precio**: `PU oficial`, `PU APU`, `Dif. %`, `Origen precio`, `Fuente desglose`. |
 
 ### Dependencias entre hojas
 

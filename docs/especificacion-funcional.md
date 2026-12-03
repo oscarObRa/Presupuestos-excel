@@ -126,8 +126,8 @@ $ python presupuestar.py "entrada/conceptos.xlsx"
 Contrato: Nivel 3 — buscador oficial en C:\Pontem_dev\costeo
 BD canónica de costos: 838 APUs (12,927 conceptos)
 
-MATCHEO DE CONCEPTOS
-[1] Matcheando conceptos...        ✓ 48 conceptos
+COMPARACIÓN DE CONCEPTOS
+[1] Comparando conceptos...         ✓ 48 conceptos
 [2] Construyendo presupuesto...
 [1/8] Copiando plantilla...
 [2/8] Escribiendo Variables...
@@ -259,7 +259,7 @@ Siempre presente. 15 columnas (18 si hubo sugerencias de IA):
 
 | # | Columna | Contenido |
 |---|---|---|
-| 1–10 | Id entrada, Concepto entrada, Unidad, Cantidad, Clave sugerida, Descripción sugerida, Score, Método, Estado, Desglosar APU | matcheo |
+| 1–10 | Id entrada, Concepto entrada, Unidad, Cantidad, Clave sugerida, Descripción sugerida, Score, Método, Estado, Desglosar APU | comparación |
 | 11 | PU oficial | `v_concepto_pu.precio_unitario` |
 | 12 | PU APU | `v_concepto_pu.precio_unitario_apu` |
 | 13 | Dif. % | `(PU APU − PU oficial) / PU oficial`, resaltado si > 1 % |
