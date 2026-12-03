@@ -13,6 +13,7 @@ Flujo:
     4. El resultado se guarda en la misma carpeta del archivo origen
 """
 
+import json
 import sys
 import os
 from pathlib import Path
@@ -153,6 +154,18 @@ def main(
               "asi editar Insumos mueve el total. Con --pu-oficial-estatico "
               "se congela el PU oficial del catalogo como valor fijo."),
     ),
+    exportar_propuesta: Optional[Path] = typer.Option(
+        None,
+        "--exportar-propuesta",
+        help=("Extrae la propuesta JSON del .xlsx de entrada y termina "
+              "(no genera presupuesto). El JSON es un borrador local para "
+              "que costeo lo revise."),
+    ),
+    proyecto_nombre: str = typer.Option(
+        "",
+        "--proyecto",
+        help="Nombre del proyecto para la procedencia de la propuesta.",
+    ),
 ):
     """Genera un presupuesto de construccion en Excel.
 
@@ -160,6 +173,46 @@ def main(
     La app busca automaticamente el catalogo PONTEM y la plantilla base.
     El resultado se guarda en la misma carpeta del archivo de entrada.
     """
+
+    # =====================================================================
+    # MODO EXPORTAR PROPUESTA (no genera presupuesto)
+    # =====================================================================
+    if exportar_propuesta is not None:
+        from src.retorno_costeo import (
+            exportar_propuesta as _exportar,
+            leer_propuesta_desde_xlsx,
+            resumen_propuesta,
+            validar_propuesta,
+        )
+
+        if not entrada:
+            error("Falta el .xlsx del que leer la propuesta.")
+            raise typer.Exit(code=1)
+        ruta_xlsx = Path(" ".join(entrada)).resolve()
+        if not ruta_xlsx.exists():
+            error(f"No existe el archivo: {ruta_xlsx}")
+            raise typer.Exit(code=1)
+
+        titulo("PROPUESTA A LA BASE GENERAL (borrador local)")
+        console.print("  [dim]Se lee el libro ya editado: Revision, Insumos, "
+                      "Cuadrillas y las hojas de APU de cada concepto.[/]")
+        console.print("  [dim]No se escribe en el catalogo canonico.[/]\n")
+
+        payload = leer_propuesta_desde_xlsx(
+            ruta_xlsx,
+            proyecto={"nombre": proyecto_nombre},
+            origen="xlsx",
+            presupuesto=ruta_xlsx.name,
+        )
+        errores = validar_propuesta(payload)
+        if errores:
+            error("Propuesta inválida: " + " | ".join(errores))
+            raise typer.Exit(code=1)
+        destino = _exportar(payload, ruta_destino=exportar_propuesta)
+        ok(f"Propuesta exportada: {destino}")
+        console.print_json(json.dumps(resumen_propuesta(payload),
+                                      ensure_ascii=False))
+        return
 
     titulo("PRESUPUESTADOR PONTEM")
     console.print("  Genera presupuestos de obra en Excel con formulas nativas.\n")

@@ -13,8 +13,9 @@ la especificación funcional o aquí, no existe.
 > (contadores de IA), **B-18** (aliases locales), **B-19** (ajustar el PU de
 > todos), **B-21** (abrir APU desde el concepto, opción 2) y **B-22** (lenguaje
 > de UI). **B-13/B-20** quedan en **borrador local**: generan y validan el JSON
-> de propuesta, pero el envío real sigue **bloqueado** por el contrato v1.3
-> (R-6/R-7).
+> de propuesta (desde la sesión del workbench **y** desde el `.xlsx` ya editado,
+> por CLI con `--exportar-propuesta`), pero el envío real sigue **bloqueado**
+> por el contrato v1.3 (R-6/R-7).
 >
 > **📌 Implementado 2026-12-03:** **B-23** fija la coincidencia en
 > **75 % confirmado / 65 % preferente / 35 % piso**, **eliminó el slider de
@@ -55,7 +56,7 @@ la especificación funcional o aquí, no existe.
 | B-10 | Purgar objetos no referenciados en GitHub | `PENDIENTE` | ver §5 (riesgos) |
 | B-11 | Commitear el requerimiento en el repo de costeos | `PENDIENTE` | ver §4 |
 | B-12 | **Bidireccionalidad: devolver cambios a costeo** | `PENDIENTE` | diseño cerrado en `b0912da`; requiere R-6..R-8 (ver §3) |
-| B-13 | Exportador de propuestas (`src/retorno_costeo.py`) | `PARCIAL` | borrador local 2026-12-03; falta CLI/xlsx; ver §3 |
+| B-13 | Exportador de propuestas (`src/retorno_costeo.py`) | `HECHO` | sesión + lector del .xlsx + CLI `--exportar-propuesta` (2026-12-03); ver §3 |
 | B-14 | Consumir la composición de cuadrillas de la canónica | `PENDIENTE` | depende de R-9 (ver §3) |
 | B-15 | **Workbench de revisión en la app (Fase 1)** | `HECHO` | rama `feature/workbench-revision`; ver §2 |
 | B-16 | **Cola de revisión con progreso: lo aceptado deja de estorbar** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
@@ -279,10 +280,10 @@ paso **posterior** a la edición del libro, no parte de la construcción.
 3. **R-8** (política de prioridad) antes de que se devuelva el primer PU.
 4. **R-9** (publicar 1.3.0 con cuadrillas y consumos) y **B-14**.
 
-### B-13 · Exportador de propuestas (`src/retorno_costeo.py`) — `PARCIAL`
+### B-13 · Exportador de propuestas (`src/retorno_costeo.py`) — `HECHO`
 
-**Implementado 2026-12-03 (borrador desde la sesión).** `src/retorno_costeo.py`
-ya arma, valida y escribe un JSON de propuesta **local**:
+**Implementado 2026-12-03 (borrador desde la sesión + lector del .xlsx).**
+`src/retorno_costeo.py` arma, valida y escribe un JSON de propuesta **local**:
 
 - `construir_propuesta(resultados, tokens, correcciones, apus, proyecto)`:
   genera `meta` (formato, versión, estado `borrador`, contrato destino v1.3,
@@ -290,19 +291,35 @@ ya arma, valida y escribe un JSON de propuesta **local**:
   `cuadrillas[]` y `hallazgos[]`.
 - `validar_propuesta(payload)`: valida tipos, claves, descripción, unidad y
   montos no negativos.
-- `exportar_propuesta(payload)`: escribe en `datos_locales/propuestas/` de forma
-  atómica e **idempotente** (hash sin la fecha; no duplica el mismo borrador).
+- `exportar_propuesta(payload, carpeta=None, ruta_destino=None)`: escribe en
+  `datos_locales/propuestas/` de forma atómica e **idempotente** (hash sin la
+  fecha; no duplica el mismo borrador), o en la ruta exacta que se le pida.
 - `resumen_propuesta(payload)`: conteos para la UI.
+- **`leer_propuesta_desde_xlsx(ruta_xlsx, ...)`** (nuevo): re-lee el
+  presupuesto `.xlsx` **ya editado** y arma el payload desde las hojas
+  `Revision`, `Insumos`, `Cuadrillas` y las hojas de APU de cada concepto
+  (detectadas por contenido, no por nombre). Devuelve `conceptos[]` con su
+  desglose, `insumos[]` con el costo editable, `cuadrillas[]` con el $/Jornal y
+  `hallazgos[]` (sin coincidencia, “desglosar APU = S”, sugerencia de IA).
+- **CLI**: `python presupuestar.py --exportar-propuesta salida.json
+  [--proyecto NOMBRE] presupuesto.xlsx`. Es un **modo aparte** que no genera
+  presupuesto; el uso normal `presupuestar.py archivo.xlsx` sigue igual.
 - App: botón **“Generar borrador de propuesta”** en Exportar y **“Proponer este
   concepto”** en el modal del APU. El botón **“Enviar a costeo”** queda
   **deshabilitado** hasta que exista el contrato v1.3 (R-6/R-7).
-- Tests: `tests/test_retorno_costeo.py` (payload, idempotencia, validación y que
-  un payload inválido no crea archivos).
+- Tests: `tests/test_retorno_costeo.py` (payload, idempotencia, validación, que
+  un payload inválido no crea archivos, y **lectura desde un .xlsx construido en
+  la prueba**: concepto CAT-002 con desglose, insumos MAT-001/MAT-002 y
+  cuadrilla 1A1P).
 
-Pendiente de B-13 (por eso `PARCIAL`): el `exportar_propuesta(ruta_xlsx,
-ruta_json)` que **re-lee el .xlsx editado** y el comando CLI
-`presupuestar.py --exportar-propuesta`. La versión actual exporta desde la
-sesión del workbench, que es el flujo real de esta app.
+Limitaciones conocidas (documentadas a propósito):
+
+- El libro **no guarda el valor anterior del catálogo**, así que en la lectura
+  desde `.xlsx` los campos `*_actual` quedan en `None`: la propuesta dice “esto
+  es lo que dejé en mi revisión”, y costeo lo contrasta con su catálogo.
+- Los importes y PU que en el libro son **fórmulas** solo tienen valor si
+  Excel/LibreOffice recalculó y guardó el archivo; si no, se usan los valores
+  literales (Insumos, Cuadrillas y la trazabilidad de precio de `Revision`).
 
 ### B-14 · Consumir la composición de cuadrillas de la canónica — `PENDIENTE`
 

@@ -219,6 +219,20 @@ Y puedes usar **`presupuestar.bat`** con doble clic o pasando la ruta:
 presupuestar.bat "C:\ruta\a\mi_archivo.xlsx"
 ```
 
+#### Extraer una propuesta a la base general (borrador local)
+
+A partir de un presupuesto `.xlsx` **ya editado** (el que revisaste en Excel)
+se genera el JSON de propuesta que costeo curaría. No se escribe nada en el
+catálogo canónico:
+
+```bat
+python presupuestar.py --exportar-propuesta "C:\ruta\propuesta.json" --proyecto "Mi obra" "C:\ruta\presupuesto.xlsx"
+```
+
+Lee las hojas `Revision`, `Insumos`, `Cuadrillas` y las hojas de APU de cada
+concepto, y arma el JSON con `conceptos[]`, `insumos[]`, `cuadrillas[]` y
+`hallazgos[]`.
+
 ### Regenerar la plantilla base
 
 ```bat

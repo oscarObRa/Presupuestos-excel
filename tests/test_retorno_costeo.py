@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src.retorno_costeo import (  # noqa: E402
     construir_propuesta,
     exportar_propuesta,
+    leer_propuesta_desde_xlsx,
     resumen_propuesta,
     validar_propuesta,
 )
@@ -126,12 +127,49 @@ def test_validacion(tmp):
           "no se crea la carpeta para un payload inválido")
 
 
+def test_leer_desde_xlsx(tmp):
+    print("\n4. Leer la propuesta desde el .xlsx ya editado")
+    from tests.fixtures import construir_de_prueba
+
+    carpeta = Path(tmp) / "salida"
+    carpeta.mkdir(parents=True, exist_ok=True)
+    ruta, _res, _m = construir_de_prueba(carpeta, incluir_revision=True)
+    check(Path(ruta).exists(), f"se construyó el libro: {ruta}")
+
+    payload = leer_propuesta_desde_xlsx(
+        ruta, proyecto={"nombre": "OBRA TEST"}, origen="xlsx",
+        presupuesto="presupuesto.xlsx")
+    errores = validar_propuesta(payload)
+    check(not errores, f"payload válido: {errores}")
+
+    claves = {c["clave"] for c in payload["conceptos"]}
+    check("CAT-002" in claves, f"incluye el concepto con APU: {claves}")
+
+    ins = {i["clave"]: i for i in payload["insumos"]}
+    check("MAT-001" in ins, f"incluye insumos: {list(ins)}")
+    check(abs(ins.get("MAT-001", {}).get("costo_propuesto", 0) - 20.48) < 1e-6,
+          f"costo del insumo: {ins.get('MAT-001')}")
+
+    cuad = {c["clave"]: c for c in payload["cuadrillas"]}
+    check("1A1P" in cuad, f"incluye cuadrillas: {list(cuad)}")
+    check(abs(cuad.get("1A1P", {}).get("jornal_propuesto", 0) - 2317.42) < 1e-6,
+          f"jornal de la cuadrilla: {cuad.get('1A1P')}")
+
+    check(payload["meta"]["origen"] == "xlsx", f"procedencia: {payload['meta']}")
+    check(payload["meta"]["estado"] == "borrador", "estado borrador")
+
+    destino = exportar_propuesta(payload, ruta_destino=Path(tmp) / "prop.json")
+    check(destino.exists(), f"se exportó a la ruta pedida: {destino}")
+    check(destino.suffix == ".json", "la ruta conserva la extensión .json")
+
+
 def main():
     print("=== PRUEBAS DE PROPUESTAS A COSTEO (B-13/B-20) ===")
     test_construir()
     with tempfile.TemporaryDirectory() as tmp:
         test_exportar_idempotente(tmp)
         test_validacion(tmp)
+        test_leer_desde_xlsx(tmp)
 
     print("\n" + "=" * 50)
     if FALLOS:
