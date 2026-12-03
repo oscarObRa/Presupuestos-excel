@@ -105,16 +105,21 @@ def tokens(texto: str) -> list[str]:
 class Matcher:
     """Emparejador mejorado usando ClienteCosteo (buscador oficial Nivel 3)."""
 
-    def __init__(self, cliente: "ClienteCosteo", umbral: int = 55, piso: int = 40):
+    def __init__(self, cliente: "ClienteCosteo", umbral: int = 55, piso: int = 40,
+                 aliases: Optional[dict] = None, locales: Optional[dict] = None):
         """
         Args:
             cliente: ClienteCosteo ya inicializado (con repo descubierto).
             umbral: score mínimo (0-100) para estado 'confirmado'.
             piso: score mínimo (0-100) para incluir como 'dudoso' (debajo -> sin_match).
+            aliases: dict texto+unidad normalizados -> registro de alias local.
+            locales: dict LOCAL-xxxx -> concepto local (B-18).
         """
         self.cliente = cliente
         self.umbral = max(0, min(100, umbral))
         self.piso = max(0, min(100, piso))
+        self._aliases = dict(aliases or {})
+        self._locales = dict(locales or {})
 
         # Pre-cargar todos los conceptos del catálogo para scoring IDF
         self._conceptos = cliente.todos()
@@ -182,6 +187,64 @@ class Matcher:
         q_set = set(q_tokens)
         q_str = " ".join(sorted(q_set))
 
+        # 0. Alias local (B-18): aprendizaje explícito texto+unidad -> clave.
+        #    Manda sobre exacto/fuzzy/IA porque es una decisión del usuario.
+        aviso = ""
+        alias = self._aliases.get(f"{desc_norm}||{q_uni}")
+        if alias:
+            clave_alias = str(alias.get("clave") or "")
+            if clave_alias.upper().startswith("LOCAL-"):
+                reg = self._locales.get(clave_alias)
+                if reg:
+                    # El alias se guardó para esta unidad, pero el destino pudo
+                    # cambiar: nunca se aplica un precio de otra unidad.
+                    if normalizar_unidad(reg.get("unidad")) == q_uni:
+                        return {
+                            **base,
+                            "clave_sugerida": clave_alias,
+                            "descripcion_sugerida": reg.get("descripcion", ""),
+                            "unidad_sugerida": reg.get("unidad", ""),
+                            "score": 100.0,
+                            "metodo": "alias",
+                            "estado": "confirmado",
+                            "pu_sugerido": reg.get("pu", 0),
+                            "candidatos": [],
+                            "aviso": "",
+                        }
+                    aviso = (f"El alias apunta al concepto local {clave_alias}, "
+                             f"que está en unidad "
+                             f"{normalizar_unidad(reg.get('unidad')) or '(sin unidad)'}"
+                             f"; la entrada solicita {q_uni or '(sin unidad)'}. "
+                             f"No se aplicó el precio de otra unidad.")
+                else:
+                    aviso = (f"El alias apunta al concepto local {clave_alias}, que ya "
+                             f"no existe; se ignoró.")
+            else:
+                idxs = self._clave_a_idx.get(clave_alias) or []
+                if idxs:
+                    c = self._conceptos[idxs[0]]
+                    if normalizar_unidad(c.get("unidad")) == q_uni:
+                        return {
+                            **base,
+                            "clave_sugerida": c.get("clave", ""),
+                            "descripcion_sugerida": self._desc_mostrable(c),
+                            "unidad_sugerida": c.get("unidad", ""),
+                            "score": 100.0,
+                            "metodo": "alias",
+                            "estado": "confirmado",
+                            "pu_sugerido": c.get("precio_unitario", 0),
+                            "candidatos": [],
+                            "aviso": "",
+                        }
+                    aviso = (f"El alias apunta a la clave {clave_alias}, que está "
+                             f"en unidad "
+                             f"{normalizar_unidad(c.get('unidad')) or '(sin unidad)'}"
+                             f"; la entrada solicita {q_uni or '(sin unidad)'}. "
+                             f"No se aplicó el precio de otra unidad.")
+                else:
+                    aviso = (f"El alias apunta a la clave {clave_alias}, que ya no "
+                             f"está en el catálogo; se ignoró.")
+
         # 1. Match exacto por descripción normalizada Y unidad compatible.
         #    Una descripción idéntica con OTRA unidad no puede traer su precio:
         #    se asignaría un PU de una unidad distinta (error de hasta 1000×).
@@ -197,18 +260,18 @@ class Matcher:
                 "estado": "confirmado",
                 "pu_sugerido": c_exacto.get("precio_unitario", 0),
                 "candidatos": [],
-                "aviso": "",
+                "aviso": aviso,
             }
 
         # Aviso: la descripción existe en el catálogo pero con otra(s) unidad(es)
-        aviso = ""
         otros = self._por_desc.get(desc_norm) or []
         if otros:
             unidades = sorted({normalizar_unidad(x.get("unidad")) for x in otros})
-            aviso = (f"La descripción existe en el catálogo con unidad(es) "
-                     f"{', '.join(u or '(sin unidad)' for u in unidades)}; "
-                     f"la entrada solicita {q_uni or '(sin unidad)'}. "
-                     f"No se aplicó el precio de otra unidad.")
+            aviso_unidad = (f"La descripción existe en el catálogo con unidad(es) "
+                            f"{', '.join(u or '(sin unidad)' for u in unidades)}; "
+                            f"la entrada solicita {q_uni or '(sin unidad)'}. "
+                            f"No se aplicó el precio de otra unidad.")
+            aviso = f"{aviso} {aviso_unidad}".strip()
 
         # 2. Buscar candidatos con ClienteCosteo.buscar() (fuente oficial Nivel 3)
         candidatos_oficiales: set[int] = set()
@@ -427,6 +490,7 @@ class Matcher:
         oficiales = sum(1 for r in resultados if r["metodo"] == "oficial")
         fuzzy = sum(1 for r in resultados if r["metodo"] == "fuzzy")
         llm = sum(1 for r in resultados if r["metodo"] == "llm")
+        alias = sum(1 for r in resultados if r["metodo"] == "alias")
         sin_match = sum(1 for r in resultados if r["metodo"] == "sin_match")
         confirmados = sum(1 for r in resultados if r["estado"] in ("confirmado", "confirmado_ia"))
         dudosos = sum(1 for r in resultados if r["estado"] == "dudoso")
@@ -436,6 +500,7 @@ class Matcher:
             "oficiales": oficiales,
             "fuzzy": fuzzy,
             "llm": llm,
+            "alias": alias,
             "sin_match": sin_match,
             "confirmados": confirmados,
             "dudosos": dudosos,

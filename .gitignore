@@ -46,6 +46,12 @@ presupuestos.db
 cache/
 
 # ============================================================
+# Aprendizaje local del workbench (B-18): aliases, conceptos
+# locales y precios locales. Es dato del usuario, no fuente.
+# ============================================================
+datos_locales/
+
+# ============================================================
 # Salidas de scripts de diagnostico (regenerables)
 # ============================================================
 scripts/diagnostico/salidas/

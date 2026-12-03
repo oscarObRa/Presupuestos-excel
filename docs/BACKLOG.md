@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-03 (B-21 y B-22 hechos; siguen B-18 y B-20)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-03 (B-16..B-22; B-13/B-20 en borrador local)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -10,9 +10,11 @@ la especificación funcional o aquí, no existe.
 > **🛠️ Arreglos en curso (2026-12-03).** La prueba manual cerró y se están
 > implementando los hallazgos en esta misma rama `feature/workbench-revision`,
 > sin ramas hijas. Hechos: **B-16** (cola pendientes/resueltos), **B-17**
-> (contadores de IA), **B-19** (ajustar el PU de todos), **B-21** (abrir APU
-> desde el concepto, opción 2) y **B-22** (lenguaje de UI). Siguen: **B-18**
-> (aliases locales) y **B-20** (propuesta a la base general).
+> (contadores de IA), **B-18** (aliases locales), **B-19** (ajustar el PU de
+> todos), **B-21** (abrir APU desde el concepto, opción 2) y **B-22** (lenguaje
+> de UI). **B-13/B-20** quedan en **borrador local**: generan y validan el JSON
+> de propuesta, pero el envío real sigue **bloqueado** por el contrato v1.3
+> (R-6/R-7).
 >
 > **🧪 Regla durante pruebas:** mientras el usuario esté probando la app, si
 > escribe se **solo documenta aquí**; no se toca `app.py` ni `src/` y no se
@@ -49,14 +51,14 @@ la especificación funcional o aquí, no existe.
 | B-10 | Purgar objetos no referenciados en GitHub | `PENDIENTE` | ver §5 (riesgos) |
 | B-11 | Commitear el requerimiento en el repo de costeos | `PENDIENTE` | ver §4 |
 | B-12 | **Bidireccionalidad: devolver cambios a costeo** | `PENDIENTE` | diseño cerrado en `b0912da`; requiere R-6..R-8 (ver §3) |
-| B-13 | Exportador de propuestas (`src/retorno_costeo.py`) | `PENDIENTE` | depende de R-6/R-7 |
+| B-13 | Exportador de propuestas (`src/retorno_costeo.py`) | `PARCIAL` | borrador local 2026-12-03; falta CLI/xlsx; ver §3 |
 | B-14 | Consumir la composición de cuadrillas de la canónica | `PENDIENTE` | depende de R-9 (ver §3) |
 | B-15 | **Workbench de revisión en la app (Fase 1)** | `HECHO` | rama `feature/workbench-revision`; ver §2 |
 | B-16 | **Cola de revisión con progreso: lo aceptado deja de estorbar** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
 | B-17 | **Claridad del alcance de la IA (propuestos vs pendientes vs tope 200)** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
-| B-18 | **Aliases locales y conceptos reutilizables** | `PENDIENTE` | misma rama, después de cerrar la prueba; ver §3 |
+| B-18 | **Aliases locales y conceptos reutilizables** | `HECHO` | `datos_locales/` opt-in; alias, LOCAL-xxxx y precios con vigencia; ver §3 |
 | B-19 | **Ajustar el PU de todos los conceptos (pendientes y resueltos)** | `HECHO` | implementado 2026-12-02; tests en verde; ver §3 |
-| B-20 | **Enviar APU/concepto como propuesta a la base general (costeo)** | `PENDIENTE` | requiere B-13/R-6/R-7; ver §3 |
+| B-20 | **Enviar APU/concepto como propuesta a la base general (costeo)** | `HECHO (borrador local)` | JSON local validado; envío real bloqueado por R-6/R-7; ver §3 |
 | B-21 | **Abrir el APU desde el concepto y guardar ahí** | `HECHO` | opción 2 (botón + modal) 2026-12-03; ver §3 |
 | B-22 | **Lenguaje de UI: “matcheando” → “comparando/eligiendo”** | `HECHO` | solo texto 2026-12-03; identificadores intactos; ver §3 |
 
@@ -272,15 +274,30 @@ paso **posterior** a la edición del libro, no parte de la construcción.
 3. **R-8** (política de prioridad) antes de que se devuelva el primer PU.
 4. **R-9** (publicar 1.3.0 con cuadrillas y consumos) y **B-14**.
 
-### B-13 · Exportador de propuestas (`src/retorno_costeo.py`) — `PENDIENTE`
+### B-13 · Exportador de propuestas (`src/retorno_costeo.py`) — `PARCIAL`
 
-- `exportar_propuesta(ruta_xlsx, ruta_json)`: lee el libro editado y arma el
-  JSON con `meta` (formato, versión, proyecto, fecha, origen) + las 4 secciones.
-- CLI: `presupuestar.py --exportar-propuesta <salida.json>`.
-- App web: botón "Exportar propuestas a costeo" junto al PDF.
-- Validación del payload antes de escribir (mismo criterio que el importador de
-  costeo) y resumen de lo que se propone cambiar.
-- Test en `tests/` apoyándose en el fixture actual (`tests/fixtures.py`).
+**Implementado 2026-12-03 (borrador desde la sesión).** `src/retorno_costeo.py`
+ya arma, valida y escribe un JSON de propuesta **local**:
+
+- `construir_propuesta(resultados, tokens, correcciones, apus, proyecto)`:
+  genera `meta` (formato, versión, estado `borrador`, contrato destino v1.3,
+  fecha, origen, proyecto, presupuesto) + secciones `conceptos[]`, `insumos[]`,
+  `cuadrillas[]` y `hallazgos[]`.
+- `validar_propuesta(payload)`: valida tipos, claves, descripción, unidad y
+  montos no negativos.
+- `exportar_propuesta(payload)`: escribe en `datos_locales/propuestas/` de forma
+  atómica e **idempotente** (hash sin la fecha; no duplica el mismo borrador).
+- `resumen_propuesta(payload)`: conteos para la UI.
+- App: botón **“Generar borrador de propuesta”** en Exportar y **“Proponer este
+  concepto”** en el modal del APU. El botón **“Enviar a costeo”** queda
+  **deshabilitado** hasta que exista el contrato v1.3 (R-6/R-7).
+- Tests: `tests/test_retorno_costeo.py` (payload, idempotencia, validación y que
+  un payload inválido no crea archivos).
+
+Pendiente de B-13 (por eso `PARCIAL`): el `exportar_propuesta(ruta_xlsx,
+ruta_json)` que **re-lee el .xlsx editado** y el comando CLI
+`presupuestar.py --exportar-propuesta`. La versión actual exporta desde la
+sesión del workbench, que es el flujo real de esta app.
 
 ### B-14 · Consumir la composición de cuadrillas de la canónica — `PENDIENTE`
 
@@ -363,40 +380,53 @@ con aviso si se alcanzó el tope y aviso de pendientes sin candidatos. En la tab
 de Revisión, lo **propuesto** por IA sin aplicar se distingue de lo **aplicado**
 (`confirmado_ia`). Tests: `test_ia_stats`; suite completa en verde.
 
-### B-18 · Aliases locales y conceptos reutilizables — `PENDIENTE`
+### B-18 · Aliases locales y conceptos reutilizables — `HECHO`
+
+**Implementado 2026-12-03.** Aprendizaje **local y opt-in** en
+`datos_locales/` (ignorado por git). Nada se escribe al catálogo canónico de
+`C:\Pontem_dev\costeo`.
+
+Qué quedó:
+
+1. **Alias texto+unidad → clave.** En **Revisión → Guardar este texto como
+   alias local** se elige la clave destino (catálogo o `LOCAL-xxxx`) y un
+   motivo. El `Matcher` consulta el alias **antes** de exacto/fuzzy/IA y
+   devuelve `metodo="alias"` con score 100. La llave es
+   `normalizar(texto) + "||" + normalizar_unidad(unidad)`: el mismo texto en KG
+   y TON no comparte alias.
+2. **Conceptos locales `LOCAL-xxxx`.** “Capturar como concepto manual” ahora
+   crea/actualiza un concepto local persistente (descripción, unidad, PU,
+   desglose) y un alias implícito texto+unidad → `LOCAL-xxxx`. En próximas
+   comparaciones se reutiliza sin volver a capturarlo.
+3. **Precios locales con vigencia.** Desde el modal **Abrir APU** se puede
+   “Recordar este PU para la clave en próximos presupuestos”, con `desde`,
+   `hasta` y motivo. Al comparar, los precios vigentes se aplican como
+   `pu_manual` de sesión; el catálogo se muestra aparte.
+4. **Gestión local.** Expander **Aprendizaje local** en Revisión: lista y
+   permite borrar aliases, conceptos locales y precios locales.
+
+Archivos: `src/local_data.py` (almacenes atómicos y tolerantes a archivos
+corruptos), `src/matcher.py` (`aliases`/`locales`, `metodo="alias"` y conteo en
+`stats_matcheo`), `app.py` (UI), `presupuestar.py` (CLI usa los mismos
+almacenes). Tests: `tests/test_local_data.py` (normalización por unidad,
+persistencia, vigencia, alias aplicado, alias obsoleto ignorado, concepto
+local reutilizado). Suite completa en verde.
+
+Reglas de diseño respetadas:
+
+- Llave = texto normalizado + unidad (nunca `id_entrada`).
+- Sin escritura automática: el alias/precio se guarda solo si el usuario lo
+  pide explícitamente.
+- Procedencia: texto, unidad, clave, origen, fecha, presupuesto y proyecto.
+- Revalidación: si el alias apunta a una clave que ya no existe, se ignora y
+  se avisa; no se aplica a ciegas.
+- Un alias **tampoco puede cambiar la unidad**: si la clave destino está en otra
+  unidad (p.ej. alias de KG hacia una clave en TON), se ignora y se avisa para
+  no reintroducir el error de precios entre unidades.
+- El alias local es un borrador local; su envío a costeo será **B-20**.
 
 **Decisión de sesión (2026-12-01):** va en **esta misma rama**
-(`feature/workbench-revision`), después de cerrar la prueba manual. **No crear
-ramas hijas.**
-
-Objetivo: que al aceptar un match o un costo, el sistema recuerde ese
-aprendizaje y lo reutilice cuando el mismo concepto vuelva a aparecer.
-
-Alcance propuesto, en orden:
-
-1. **Alias texto+unidad → clave existente.** El matcher consulta el alias antes
-   del fuzzy/IA y devuelve `metodo="alias"`. Ámbito: proyecto / cliente /
-   global. Acción explícita en la UI (“guardar como alias”).
-2. **Concepto local** (`LOCAL-xxxx`) con descripción, unidad, PU y, si aplica,
-   líneas de APU. El constructor ya soporta `manual`/`pu_manual`; falta la clave
-   local persistente.
-3. **Override de precio con vigencia** para una clave existente, separado del
-   alias. Mostrar siempre “precio local” vs “precio de catálogo”.
-4. **Exportación de propuestas** (Fase 2, `B-13`): el alias local es un borrador;
-   nada se escribe directo a `C:\Pontem_dev\costeo`. Costeo cura y publica.
-
-Reglas de diseño:
-
-- Llave = texto normalizado + unidad (nunca `id_entrada`, que cambia entre
-  presupuestos). El mismo texto en KG y TON no comparte alias.
-- Sin escritura automática en cada confirmación: opt-in y con ámbito, para no
-  llenar la base de basura.
-- Procedencia obligatoria: quién, cuándo, en qué presupuesto, origen humano/IA.
-- Revalidar contra el catálogo vigente; si la clave cambia o se deprecia, avisar
-  y no aplicar a ciegas.
-- Evitar cadenas/alias cíclicos y duplicados contra el canónico.
-
-**No implementar hasta que el usuario termine la prueba manual en curso.**
+(`feature/workbench-revision`), sin ramas hijas.
 
 ### B-19 · Ajustar el PU de todos los conceptos (pendientes y resueltos) — `HECHO`
 
@@ -435,37 +465,33 @@ Criterio de aceptación: se ajusta el PU de un concepto pendiente y de uno
 resuelto desde la misma vista, ambos cambian en Presupuesto/Vista previa, y el
 catálogo queda intacto.
 
-### B-20 · Enviar APU/concepto como propuesta a la base general (costeo) — `PENDIENTE`
+### B-20 · Enviar APU/concepto como propuesta a la base general (costeo) — `HECHO (borrador local)`
 
-**Hallazgo de la prueba manual (2026-12-01).** Desde la vista de ajuste (B-19),
-el usuario quiere **mandar el APU corregido o el concepto nuevo a la base de
-datos general**.
+**Implementado 2026-12-03 como borrador local.** Acción **“Proponer este
+concepto”** en el modal del APU y **“Generar borrador de propuesta”** en
+Exportar. Se apoya en **B-13** (`src/retorno_costeo.py`): arma, valida, resume y
+exporta el JSON a `datos_locales/propuestas/`; **nunca** escribe en
+`C:\Pontem_dev\costeo`.
 
-Restricción de diseño (ver `docs/funciones_futuro.md` §7.2): **no se escribe
-directo al canónico** `C:\Pontem_dev\costeo`. El sistema emite una **propuesta**
-que costeo cura y publica. Esto reutiliza **B-13** (exportador) y los contratos
-**R-6/R-7**.
+Cubre:
 
-Alcance:
+- Concepto existente con **PU corregido** → `tipo="actualizacion_precio"`.
+- Concepto con **APU/desglose corregido** → `tipo="actualizacion_apu"` con su
+  `desglose[]`.
+- Concepto **nuevo/local** (`LOCAL-xxxx`, B-18) → `tipo="alta"` con descripción,
+  unidad, PU y desglose.
+- Insumos con costo corregido y cuadrillas con jornal corregido.
+- Hallazgos informativos (avisos y conceptos sin coincidencia).
+- Procedencia en `meta` y en cada registro; estados `borrador` → `exportada`
+  (el archivo local es el borrador exportado); **nunca** “publicada” desde este
+  repo.
+- Idempotencia por hash: el mismo contenido no duplica archivos.
 
-- Acción **“Proponer a la base general”** por concepto desde Resueltos/APU:
-  - Concepto existente con **APU corregido** → propuesta de actualización de APU.
-  - Concepto **nuevo/local** (`LOCAL-xxxx`, ver B-18) → propuesta de alta con
-    descripción, unidad, PU y desglose.
-- Empaquetar en el JSON de propuesta (meta + secciones) que ya define B-13;
-  validar antes de escribir y mostrar **resumen de lo que se propone**.
-- Estados de la propuesta visibles en la app: `borrador` → `exportada` →
-  `pendiente de curaduría`; nunca “publicada” desde este repo.
-- Procedencia obligatoria: quién, cuándo, presupuesto, origen humano/IA.
-- Idempotencia: no duplicar propuestas del mismo concepto/APU.
-
-Depende de: **B-13** (exportador), **R-6** (importador en costeo) y **R-7**
-(contrato con el formato del payload). Sin esos, la acción queda deshabilitada
-con un mensaje claro.
-
-Criterio de aceptación: se genera un JSON de propuesta válido para un APU
-corregido y para un concepto nuevo, sin tocar el canónico; costeo lo puede
-importar con su importador.
+**Envío real deshabilitado:** el botón **“Enviar a costeo”** se muestra
+deshabilitado con el mensaje de que falta el contrato v1.3. Sin **R-6**
+(importador en costeo) y **R-7** (formato del payload publicado y CLI del
+importador) no se puede cumplir el criterio “costeo lo puede importar”; por eso
+el alcance entregado es el borrador local validado, no el envío.
 
 ### B-21 · Abrir el APU desde el concepto y guardar ahí — `HECHO` (opción 2)
 

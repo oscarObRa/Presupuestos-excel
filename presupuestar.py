@@ -33,6 +33,14 @@ from src.matcher import Matcher
 from src.constructor import construir_presupuesto
 from src.costeo_client import ClienteCosteo
 from src.apu_db import ProveedorAPU
+from src.local_data import (
+    cargar_aliases,
+    cargar_conceptos,
+    cargar_precios,
+    indice_aliases,
+    indice_conceptos,
+    precios_vigentes,
+)
 
 # ---------------------------------------------------------------------------
 # Config
@@ -283,11 +291,25 @@ def main(
     console.print("  [dim]Comparando contra el catalogo PONTEM...[/]\n")
 
     paso(1, "Comparando conceptos...")
-    matcher = Matcher(cliente=cost_client, umbral=umbral_fuzzy, piso=40)
+    matcher = Matcher(
+        cliente=cost_client, umbral=umbral_fuzzy, piso=40,
+        aliases=indice_aliases(cargar_aliases()),
+        locales=indice_conceptos(cargar_conceptos()),
+    )
     resultados = matcher.emparejar(conceptos_entrada)
+    precios_locales = precios_vigentes(cargar_precios())
+    aplicados_precio = 0
+    for _r in resultados:
+        _clave = str(_r.get("clave_sugerida") or "")
+        if _clave in precios_locales:
+            _r["pu_manual"] = round(float(precios_locales[_clave]), 4)
+            aplicados_precio += 1
+    if aplicados_precio:
+        ok(f"{aplicados_precio} precio(s) local(es) vigente(s) aplicado(s)")
     stats = matcher.stats_matcheo(resultados)
     ok(f"{stats['exactos']} exactos, {stats['oficiales']} oficiales, "
-       f"{stats['fuzzy']} fuzzy, {stats['llm']} IA, {stats['sin_match']} sin coincidencia "
+       f"{stats['alias']} alias, {stats['fuzzy']} fuzzy, {stats['llm']} IA, "
+       f"{stats['sin_match']} sin coincidencia "
        f"({stats['pct_confirmados']}% confirmados)")
 
     # ---- IA opcional para dudosos / sin coincidencia ----

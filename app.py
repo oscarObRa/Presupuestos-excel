@@ -68,6 +68,27 @@ from src.matcher import Matcher
 from src.constructor import construir_presupuesto
 from src.apu_db import ProveedorAPU
 from src.costeo_client import ClienteCosteo
+from src.local_data import (
+    cargar_aliases,
+    cargar_conceptos,
+    cargar_precios,
+    guardar_alias,
+    guardar_concepto_local,
+    guardar_precio,
+    indice_aliases,
+    indice_conceptos,
+    indice_precios,
+    precios_vigentes,
+    quitar_alias,
+    quitar_concepto_local,
+    quitar_precio,
+)
+from src.retorno_costeo import (
+    construir_propuesta,
+    exportar_propuesta,
+    resumen_propuesta,
+    validar_propuesta,
+)
 from src.workbench import (
     ESTADOS,
     ESTADOS_PENDIENTES,
@@ -171,6 +192,29 @@ def _set_correccion(tok: str, **cambios):
     else:
         corr.pop(tok, None)
     st.session_state["correcciones"] = corr
+
+
+def _matcher_con_locales(cliente, umbral: int):
+    """Matcher con los aliases y conceptos locales vigentes (B-18)."""
+    return Matcher(
+        cliente=cliente,
+        umbral=umbral,
+        aliases=indice_aliases(cargar_aliases()),
+        locales=indice_conceptos(cargar_conceptos()),
+    )
+
+
+def _correcciones_precios_locales(resultados: list[dict]) -> dict:
+    """Correcciones `pu_manual` para los precios locales vigentes (B-18)."""
+    vigentes = precios_vigentes(cargar_precios())
+    if not vigentes:
+        return {}
+    out = {}
+    for tok, res in zip(tokens_resultados(resultados), resultados):
+        clave = str(res.get("clave_sugerida") or "")
+        if clave in vigentes:
+            out[tok] = {"pu_manual": round(float(vigentes[clave]), 4)}
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -358,8 +402,9 @@ if st.session_state["fase"] != "workbench":
                         st.warning("Sin BD canónica: los APUs/Insumos quedarán vacíos.")
 
                     st.write("Comparando conceptos...")
-                    matcher = Matcher(cliente=cost_client, umbral=umbral)
+                    matcher = _matcher_con_locales(cost_client, umbral)
                     resultados = matcher.emparejar(conceptos)
+                    corr_locales = _correcciones_precios_locales(resultados)
                     st.session_state["ia_stats"] = None
 
                     if usar_ia and _llm is not None:
@@ -406,7 +451,7 @@ if st.session_state["fase"] != "workbench":
                 st.session_state["conceptos"] = conceptos
                 st.session_state["resultados"] = resultados
                 st.session_state["tokens"] = tokens_resultados(resultados)
-                st.session_state["correcciones"] = {}
+                st.session_state["correcciones"] = corr_locales
                 st.session_state["archivo_nombre"] = archivo.name
                 st.session_state["archivo_bytes"] = archivo.getvalue()
                 st.session_state["stats"] = stats
@@ -538,9 +583,16 @@ with col_c:
                  help="Vuelve a comparar los conceptos con el umbral actual (conserva correcciones)."):
         try:
             with st.spinner("Volviendo a comparar..."):
+                matcher = _matcher_con_locales(matcher.cliente, umbral)
                 nuevos = matcher.emparejar(st.session_state["conceptos"])
+                corr_locales = _correcciones_precios_locales(nuevos)
+            st.session_state["matcher"] = matcher
             st.session_state["resultados"] = nuevos
             st.session_state["tokens"] = tokens_resultados(nuevos)
+            corr_actual = dict(st.session_state.get("correcciones") or {})
+            for tok, corr in corr_locales.items():
+                corr_actual.setdefault(tok, corr)
+            st.session_state["correcciones"] = corr_actual
             st.session_state["stats"] = matcher.stats_matcheo(nuevos)
             st.session_state["ia_stats"] = None
             _borrar_vista()
@@ -655,16 +707,87 @@ def dialogo_apu(tok: str):
         "PU local ($)", min_value=0.0, value=pu_actual, step=1.0, format="%.2f",
         disabled=not usar_pu, key=f"dlg_pu_{tok}")
 
+    clave_pu = str(res.get("clave_sugerida") or "")
+    precio_guardado = indice_precios(cargar_precios()).get(clave_pu)
+    recordar_pu = st.checkbox(
+        "Recordar este PU para la clave en próximos presupuestos",
+        value=False,
+        disabled=not usar_pu or not clave_pu
+        or clave_pu.upper().startswith(("LOCAL-", "MANUAL")),
+        help="Se guarda en `datos_locales/precios.json` con vigencia. "
+             "No modifica el catálogo oficial.",
+        key=f"dlg_recordar_{tok}")
+    vig_hasta = st.text_input(
+        "Vigente hasta (AAAA-MM-DD, opcional)", value="",
+        disabled=not recordar_pu, key=f"dlg_hasta_{tok}")
+    motivo_pu = st.text_input(
+        "Motivo del precio local (opcional)",
+        value=str((precio_guardado or {}).get("motivo", "")),
+        disabled=not recordar_pu, key=f"dlg_motivo_{tok}")
+    if precio_guardado:
+        st.caption(
+            f"Precio local guardado: **${float(precio_guardado.get('pu', 0)):,.2f}** "
+            f"· desde {precio_guardado.get('desde') or '—'} "
+            f"· hasta {precio_guardado.get('hasta') or '—'}"
+        )
+        if st.button("🗑️ Quitar precio local guardado", key=f"dlg_quitar_pu_{tok}"):
+            quitar_precio(clave_pu)
+            st.toast("Precio local eliminado.")
+            st.rerun()
+
     b1, b2 = st.columns(2)
     with b1:
         if st.button("💾 Guardar", type="primary", use_container_width=True,
                      key=f"dlg_guardar_{tok}"):
             _guardar_apu_correccion(tok, lineas_nuevas, usar_pu, pu_local)
+            if (usar_pu and recordar_pu and clave_pu
+                    and not clave_pu.upper().startswith(("LOCAL-", "MANUAL"))):
+                guardar_precio(
+                    clave_pu, pu_local,
+                    desde=date.today().isoformat(),
+                    hasta=vig_hasta.strip(),
+                    motivo=motivo_pu,
+                    presupuesto=st.session_state.get("archivo_nombre", ""),
+                    proyecto=proyecto.get("nombre", ""),
+                )
             st.toast("Cambios del APU guardados.")
             st.rerun()
     with b2:
         if st.button("Cerrar", use_container_width=True, key=f"dlg_cerrar_{tok}"):
             st.rerun()
+
+    st.divider()
+    with st.expander("📤 Proponer este concepto a la base general (borrador local)"):
+        st.caption(
+            "Falta el contrato v1.3 y el importador de costeo (R-6/R-7): "
+            "**no se envía** a costeo. Se genera un JSON local para revisión."
+        )
+        if st.button("Generar borrador JSON", key=f"prop_gen_{tok}"):
+            apus_base = cargar_apus(resultados_base, tokens, apu_prov)
+            payload = construir_propuesta(
+                resultados, tokens, correcciones=correcciones, apus=apus_base,
+                proyecto=proyecto, origen="workbench",
+                presupuesto=st.session_state.get("archivo_nombre", ""),
+            )
+            errores = validar_propuesta(payload)
+            if errores:
+                st.error("No se pudo generar: " + " | ".join(errores))
+            else:
+                ruta = exportar_propuesta(payload)
+                st.session_state[f"prop_path_{tok}"] = str(ruta)
+                st.success(f"Borrador generado: `{ruta.name}`")
+                st.json(resumen_propuesta(payload))
+        ruta_prop = st.session_state.get(f"prop_path_{tok}")
+        if ruta_prop and Path(ruta_prop).exists():
+            st.download_button(
+                "⬇️ Descargar borrador JSON",
+                data=Path(ruta_prop).read_bytes(),
+                file_name=Path(ruta_prop).name,
+                mime="application/json",
+                key=f"prop_dl_{tok}",
+            )
+        st.button("🚫 Enviar a costeo (deshabilitado: falta contrato v1.3)",
+                  disabled=True, key=f"prop_send_{tok}")
 
 
 tab_rev, tab_pres, tab_apu, tab_hojas, tab_val, tab_exp = st.tabs([
@@ -825,6 +948,39 @@ with tab_rev:
                               "para verlo y guardarlo."):
                 dialogo_apu(tok_sel)
 
+            with st.expander("🔗 Guardar este texto como alias local"):
+                st.caption(
+                    "La próxima vez que aparezca el **mismo texto y unidad** se "
+                    "usará esta clave, sin fuzzy ni IA. Se guarda en "
+                    "`datos_locales/aliases.json`; el catálogo **no** se modifica."
+                )
+                al1, al2 = st.columns([2, 1])
+                with al1:
+                    alias_clave = st.text_input(
+                        "Clave destino (catálogo o LOCAL-xxxx)",
+                        value=res_sel.get("clave_sugerida", ""),
+                        key=f"alias_clave_{tok_sel}",
+                    )
+                with al2:
+                    alias_motivo = st.text_input(
+                        "Motivo (opcional)", key=f"alias_motivo_{tok_sel}")
+                if st.button("Guardar alias", key=f"alias_btn_{tok_sel}"):
+                    if not alias_clave.strip():
+                        st.warning("Escribe una clave destino.")
+                    else:
+                        _, cambio = guardar_alias(
+                            res_sel.get("concepto_entrada", ""),
+                            res_sel.get("unidad_entrada", ""),
+                            alias_clave.strip(),
+                            descripcion=res_sel.get("descripcion_sugerida", ""),
+                            motivo=alias_motivo,
+                            presupuesto=st.session_state.get("archivo_nombre", ""),
+                            proyecto=proyecto.get("nombre", ""),
+                        )
+                        st.toast("Alias guardado. Se aplicará en la próxima "
+                                 "comparación." if cambio else
+                                 "El alias ya existía con esos mismos datos.")
+
             candidatos = res_sel.get("candidatos") or []
             if candidatos:
                 df_cand = pd.DataFrame(candidatos)
@@ -934,15 +1090,120 @@ with tab_rev:
                         value=_num(df_rev.loc[tok_sel, "pu_efectivo"]),
                         step=1.0, format="%.2f", key=f"pu_mc_{tok_sel}")
                 if st.button("Guardar concepto manual", key=f"btn_mc_{tok_sel}"):
+                    desc_txt = desc_manual.strip()
+                    uni_txt = uni_manual.strip()
+                    _, clave_local = guardar_concepto_local(
+                        desc_txt, uni_txt, float(pu_mc),
+                        origen="humano",
+                        presupuesto=st.session_state.get("archivo_nombre", ""),
+                        proyecto=proyecto.get("nombre", ""),
+                    )
+                    if clave_local:
+                        guardar_alias(
+                            res_sel.get("concepto_entrada", ""),
+                            res_sel.get("unidad_entrada", ""),
+                            clave_local,
+                            descripcion=desc_txt,
+                            presupuesto=st.session_state.get("archivo_nombre", ""),
+                            proyecto=proyecto.get("nombre", ""),
+                            motivo="concepto local reutilizable",
+                        )
                     _set_correccion(
                         tok_sel,
-                        clave="",
+                        clave=clave_local or "",
                         estado="manual",
-                        descripcion=desc_manual.strip(),
-                        unidad=uni_manual.strip(),
+                        descripcion=desc_txt,
+                        unidad=uni_txt,
                         pu_manual=float(pu_mc),
                     )
+                    st.toast(f"Concepto local {clave_local} guardado y reutilizable.")
                     st.rerun()
+
+    st.divider()
+    al_store = cargar_aliases()
+    al_idx = indice_aliases(al_store)
+    co_store = cargar_conceptos()
+    co_idx = indice_conceptos(co_store)
+    pr_store = cargar_precios()
+    pr_idx = indice_precios(pr_store)
+    with st.expander(
+        f"🔗 Aprendizaje local · {len(al_idx)} aliases · "
+        f"{len(co_idx)} conceptos locales · {len(pr_idx)} precios",
+        expanded=False,
+    ):
+        st.caption(
+            "Se guarda en `datos_locales/` de este repo. **Nunca** se escribe "
+            "al catálogo canónico de costeo."
+        )
+        if al_idx:
+            st.markdown("**Aliases: texto + unidad → clave**")
+            df_al = pd.DataFrame([
+                {"Texto": r.get("texto", ""), "Unidad": r.get("unidad", ""),
+                 "Clave": r.get("clave", ""), "Origen": r.get("origen", ""),
+                 "Actualizado": r.get("actualizado", "")}
+                for r in al_idx.values()
+            ])
+            st.dataframe(df_al, use_container_width=True, hide_index=True,
+                         height=180)
+            sel_al = st.selectbox(
+                "Alias a eliminar", options=list(al_idx.keys()),
+                format_func=lambda k: (f"{str(al_idx[k].get('texto', ''))[:40]} "
+                                       f"({al_idx[k].get('unidad', '')}) → "
+                                       f"{al_idx[k].get('clave', '')}"),
+                key="alias_del_sel")
+            if st.button("🗑️ Eliminar alias", key="alias_del_btn"):
+                reg = al_idx.get(sel_al) or {}
+                _, ok = quitar_alias(reg.get("texto", ""), reg.get("unidad", ""))
+                if ok:
+                    st.rerun()
+        else:
+            st.caption("Sin aliases guardados.")
+
+        if co_idx:
+            st.markdown("**Conceptos locales (`LOCAL-xxxx`)**")
+            df_co = pd.DataFrame([
+                {"Clave": r.get("clave", ""), "Descripción": r.get("descripcion", ""),
+                 "Unidad": r.get("unidad", ""), "PU": r.get("pu", 0),
+                 "Actualizado": r.get("actualizado", "")}
+                for r in co_idx.values()
+            ])
+            st.dataframe(df_co, use_container_width=True, hide_index=True,
+                         height=180)
+            sel_co = st.selectbox(
+                "Concepto local a eliminar", options=list(co_idx.keys()),
+                format_func=lambda k: (f"{k} · "
+                                       f"{str(co_idx[k].get('descripcion', ''))[:50]}"),
+                key="co_del_sel")
+            if st.button("🗑️ Eliminar concepto local", key="co_del_btn"):
+                _, ok = quitar_concepto_local(sel_co)
+                for reg in list(al_idx.values()):
+                    if str(reg.get("clave", "")) == sel_co:
+                        quitar_alias(reg.get("texto", ""), reg.get("unidad", ""))
+                if ok:
+                    st.rerun()
+        else:
+            st.caption("Sin conceptos locales.")
+
+        if pr_idx:
+            st.markdown("**Precios locales (con vigencia)**")
+            df_pr = pd.DataFrame([
+                {"Clave": r.get("clave", ""), "PU": r.get("pu", 0),
+                 "Desde": r.get("desde", ""), "Hasta": r.get("hasta", ""),
+                 "Motivo": r.get("motivo", "")}
+                for r in pr_idx.values()
+            ])
+            st.dataframe(df_pr, use_container_width=True, hide_index=True,
+                         height=180)
+            sel_pr = st.selectbox(
+                "Precio local a eliminar", options=list(pr_idx.keys()),
+                format_func=lambda k: (f"{k} · ${float(pr_idx[k].get('pu', 0)):,.2f}"),
+                key="pr_del_sel")
+            if st.button("🗑️ Eliminar precio local", key="pr_del_btn"):
+                _, ok = quitar_precio(sel_pr)
+                if ok:
+                    st.rerun()
+        else:
+            st.caption("Sin precios locales.")
 
 # ---------------------------------------------------------------------------
 # TAB 2 — Presupuesto (vista calculada)
@@ -1271,6 +1532,41 @@ with tab_exp:
                 mime="application/pdf",
                 use_container_width=True,
             )
+
+    st.divider()
+    st.subheader("📤 Propuestas a la base general (borrador local)")
+    st.caption(
+        "El contrato v1.3 y el importador de costeo (R-6/R-7) todavía no "
+        "existen, así que **no se envía nada**. Se genera un JSON en "
+        "`datos_locales/propuestas/` con lo corregido para que costeo lo revise "
+        "cuando publique el contrato."
+    )
+    if st.button("Generar borrador de propuesta", key="gen_propuesta_global"):
+        apus_base = cargar_apus(resultados_base, tokens, apu_prov)
+        payload = construir_propuesta(
+            resultados, tokens, correcciones=correcciones, apus=apus_base,
+            proyecto=proyecto, origen="workbench",
+            presupuesto=st.session_state.get("archivo_nombre", ""),
+        )
+        errores = validar_propuesta(payload)
+        if errores:
+            st.error("No se pudo generar: " + " | ".join(errores))
+        else:
+            ruta = exportar_propuesta(payload)
+            st.session_state["propuesta_global_path"] = str(ruta)
+            st.success(f"Borrador generado: `{ruta}`")
+            st.json(resumen_propuesta(payload))
+    ruta_prop_global = st.session_state.get("propuesta_global_path")
+    if ruta_prop_global and Path(ruta_prop_global).exists():
+        st.download_button(
+            "⬇️ Descargar propuesta JSON",
+            data=Path(ruta_prop_global).read_bytes(),
+            file_name=Path(ruta_prop_global).name,
+            mime="application/json",
+            key="dl_propuesta_global",
+        )
+    st.button("🚫 Enviar a costeo (deshabilitado: falta contrato v1.3)",
+              disabled=True, key="send_propuesta_global")
 
 # ---------------------------------------------------------------------------
 # Pie
