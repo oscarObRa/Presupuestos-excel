@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-03 (B-16..B-23 hechos; B-13/B-20 en borrador local)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-03 (B-16..B-24 hechos; B-13/B-20 en borrador local)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -67,6 +67,7 @@ la especificación funcional o aquí, no existe.
 | B-21 | **Abrir el APU desde el concepto y guardar ahí** | `HECHO` | opción 2 (botón + modal) 2026-12-03; ver §3 |
 | B-22 | **Lenguaje de UI: “matcheando” → “comparando/eligiendo”** | `HECHO` | solo texto 2026-12-03; identificadores intactos; ver §3 |
 | B-23 | **Regla fija de coincidencia: 75 / 65 / 35 y piso de IA 60** | `HECHO` | implementado 2026-12-03; slider de calibración eliminado; ver §3 |
+| B-24 | **Procedencia de los costos de referencia (¿vienen de costeo?)** | `HECHO (verificado)` | todo el precio sale del paquete publicado 1.2.0; 3 excepciones documentadas; ver §3 |
 
 ---
 
@@ -727,6 +728,56 @@ Ningún valor de umbral se puede cambiar desde la UI, `config.yaml` ni CLI.
 
 **Estado:** implementado y verificado (2026-12-03). La app ya no expone ningún
 control de calibración: la regla 75/65/35 y el piso de IA 60 % son fijos.
+
+---
+
+### B-24 · Procedencia de los costos de referencia — `HECHO (verificado 2026-12-03)`
+
+Pregunta del usuario: **“los costos de referencia que toma el código deben venir
+de costeo. ¿vienen?”** — Sí, en lo esencial. Verificado **en vivo** (no por
+suposición): comprobando las rutas que el código abre realmente.
+
+| Dato que entra al presupuesto | ¿Viene de costeo? | Ruta real |
+|---|---|---|
+| **PU del catálogo** (precio de referencia del concepto) | **Sí** — paquete publicado | `dist/contrato_costos/1.2.0/catalogo_costos.json` (12,927 conceptos) |
+| **Desglose de APU** (materiales, equipo, $/Jornal de cuadrillas) | **Sí** — paquete publicado, read-only | `dist/contrato_costos/1.2.0/costos_canonico.db` (838 APUs, 3,982 líneas) |
+| **Fallback del desglose** (conceptos sin APU en la canónica) | Ruta definida por costeo, pero **se lee en vivo de Drive** | `G:\Mi unidad\Costos\PU2026` (vía `costos_unitarios/rutas_costos.py` de costeo) |
+| **Overrides del usuario** (B-18) | **No** — local | `datos_locales/precios.json` → `pu_manual` |
+| **Conceptos `LOCAL-xxxx`** (B-18) | **No** — local | `datos_locales/conceptos.json` |
+| **Base de la plantilla** (salarios nominales, CUAD001..CUAD010) | **No** — congelada en este repo | `plantillas/machote.xlsx` + `generar_plantilla.py` |
+| **Indirectos / utilidad / IVA / financiamiento** | **No** — supuestos editables del proyecto | `plantillas/machote.xlsx` → hoja `Variables` |
+
+Reglas que el código ya respeta:
+
+- **Prioridad del PU** (`src/constructor.py::_pu_oficial`):
+  `pu_manual` (usuario) > `apu.pu_oficial` (canónica) > `pu_sugerido` (catálogo).
+- **El PU nunca sale de las matrices**: `ProveedorAPU.apu_de()` fuerza el
+  `pu_oficial` de la canónica aunque el desglose venga de matrices; queda marcado
+  `fuente: "matrices"` para que se vea.
+- Consumo **read-only** (`?mode=ro`) y solo por vistas públicas
+  (`v_concepto_pu`, `v_apu_resumen`, `v_apu_linea_costo`).
+- Los overrides locales se muestran **aparte** (columna “PU manual” vs “PU
+  catálogo”), se pueden **rechazar** y solo se **proponen** a costeo: nunca se
+  escriben en el canónico.
+
+**Excepciones y puntos abiertos:**
+
+1. `datos_locales/` está **vacío** hoy: en este momento **el 100 % del precio
+   viene de costeo**. Los overrides solo aparecen si el usuario los captura.
+2. El **fallback de matrices** lee una carpeta de Drive, no un artefacto
+   publicado: si el drive no está montado, el concepto se queda **sin desglose**
+   (el PU oficial sigue estando). Es la única fuente de costo fuera del paquete.
+   → candidato natural a **R-10**: publicar el índice de matrices.
+3. La **plantilla congela salarios base** (`Calculo_categoria` B5:B18: Oficial
+   Albañil 925, Ayudante General 675, …) y las cuadrillas `CUAD001..CUAD010`.
+   **Hoy no afectan el precio final**: `escribir_cuadrillas()` escribe las
+   cuadrillas que usa la obra con la tasa que trae la fuente (canónica o
+   matrices) y con **ID local `INS-xxx`**; el VLOOKUP de `Insumos` apunta a esos
+   IDs, no a las CUAD base. Aun así están **fuera del control de costeo** →
+   decisión pendiente: **(a)** documentarlos como fuente congelada (editable por
+   el usuario en el libro), o **(b)** regenerar la plantilla desde costeo.
+4. Los parámetros de indirectos/utilidad/IVA son **supuestos del proyecto**
+   (editables en `Variables`), no costos de referencia: no deben venir de costeo.
 
 ---
 
