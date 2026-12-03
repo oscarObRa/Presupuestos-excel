@@ -108,7 +108,29 @@ def test_stats_incluye_oficiales():
     check(stats["oficiales"] == 1, f"oficiales == 1 (fue {stats['oficiales']})")
     check(stats["llm"] == 0, f"llm == 0 (fue {stats['llm']})")
     check(stats["exactos"] + stats["oficiales"] + stats["fuzzy"] + stats["llm"]
-          + stats["sin_match"] == stats["total"], "los métodos suman el total")
+          + stats["alias"] + stats["sin_match"] == stats["total"],
+          "los métodos suman el total")
+
+
+def test_politica_fija():
+    print("\n7. Política fija de coincidencia (B-23)")
+    from src.matcher import (
+        PISO_BUSQUEDA,
+        UMBRAL_CONFIRMADO,
+        UMBRAL_PREFERENTE,
+    )
+    from src.llm import CONFIANZA_MIN_IA, CONFIANZA_OBJETIVO_IA
+
+    check(UMBRAL_CONFIRMADO == 75, f"confirmado = 75 (fue {UMBRAL_CONFIRMADO})")
+    check(UMBRAL_PREFERENTE == 65, f"preferente = 65 (fue {UMBRAL_PREFERENTE})")
+    check(PISO_BUSQUEDA == 35, f"piso = 35 (fue {PISO_BUSQUEDA})")
+    check(CONFIANZA_MIN_IA == 0.60, f"IA mínima = 0.60 (fue {CONFIANZA_MIN_IA})")
+    check(CONFIANZA_OBJETIVO_IA == 0.75,
+          f"IA objetivo = 0.75 (fue {CONFIANZA_OBJETIVO_IA})")
+
+    m = matcher_de_prueba()
+    check(m.umbral == 75 and m.piso == 35,
+          f"el Matcher por defecto usa 75/35 (fue {m.umbral}/{m.piso})")
 
 
 def main():
@@ -119,6 +141,7 @@ def main():
     test_fuente_oficial_participa()
     test_normalizacion_unidades()
     test_stats_incluye_oficiales()
+    test_politica_fija()
 
     print("\n" + "=" * 50)
     if FALLOS:

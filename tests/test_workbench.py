@@ -391,6 +391,43 @@ def test_ia_stats():
 
 
 # ---------------------------------------------------------------------------
+# 10b. B-23: piso fijo de la IA (60 %) y objetivo (75 %)
+# ---------------------------------------------------------------------------
+
+def test_politica_ia():
+    print("\n10b. B-23: la IA aplica desde 60 % y solo confirma desde 75 %")
+    from src.llm import CONFIANZA_MIN_IA, aplicar_sugerencias
+
+    def _fila(id_):
+        return {"id_entrada": id_, "concepto_entrada": "x",
+                "unidad_entrada": "M2", "cantidad": 1,
+                "estado": "dudoso", "clave_sugerida": "",
+                "candidatos": [{"clave": "CAT-001", "descripcion": "d",
+                                "unidad": "M2"}]}
+
+    resultados = [_fila("A"), _fila("B"), _fila("C")]
+    sugerencias = [
+        {"id": "A", "clave": "CAT-001", "confianza": 0.80, "motivo": "ok"},
+        {"id": "B", "clave": "CAT-001", "confianza": 0.65, "motivo": "ok"},
+        {"id": "C", "clave": "CAT-001", "confianza": 0.59, "motivo": "ok"},
+    ]
+    aplicadas = aplicar_sugerencias(resultados, ClienteFake(), sugerencias)
+    check(aplicadas == 2, f"aplicadas = 2 (>= 60 %): {aplicadas}")
+    check(resultados[0]["estado"] == "confirmado_ia",
+          f"80 % -> confirmado_ia (fue {resultados[0]['estado']})")
+    check(resultados[1]["estado"] == "dudoso",
+          f"65 % -> sigue en revisión (fue {resultados[1]['estado']})")
+    check(resultados[1]["clave_sugerida"] == "CAT-001",
+          "el 65 % sí se aplica como propuesta")
+    check(resultados[2]["estado"] == "dudoso"
+          and not resultados[2].get("clave_sugerida"),
+          f"59 % -> no se aplica (fue {resultados[2]['estado']})")
+    check(resultados[2].get("confianza_ia") == 0.59,
+          "la sugerencia descartada queda visible con su confianza")
+    check(CONFIANZA_MIN_IA == 0.60, f"piso IA fijo (fue {CONFIANZA_MIN_IA})")
+
+
+# ---------------------------------------------------------------------------
 # 11. B-19: ajustar el PU de todos sin tocar el estado
 # ---------------------------------------------------------------------------
 
@@ -440,6 +477,7 @@ def main():
     test_vista_previa_y_hojas()
     test_cola_revision()
     test_ia_stats()
+    test_politica_ia()
     test_fusionar_pu()
 
     print("\n" + "=" * 50)

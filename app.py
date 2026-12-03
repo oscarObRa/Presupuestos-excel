@@ -64,7 +64,12 @@ import streamlit as st
 import pandas as pd
 
 from src.lector_entrada import leer_entrada
-from src.matcher import Matcher
+from src.matcher import (
+    Matcher,
+    PISO_BUSQUEDA,
+    UMBRAL_CONFIRMADO,
+    UMBRAL_PREFERENTE,
+)
 from src.constructor import construir_presupuesto
 from src.apu_db import ProveedorAPU
 from src.costeo_client import ClienteCosteo
@@ -194,11 +199,13 @@ def _set_correccion(tok: str, **cambios):
     st.session_state["correcciones"] = corr
 
 
-def _matcher_con_locales(cliente, umbral: int):
-    """Matcher con los aliases y conceptos locales vigentes (B-18)."""
+def _matcher_con_locales(cliente):
+    """Matcher con los aliases y conceptos locales vigentes (B-18).
+
+    La regla de coincidencia es fija (B-23): 75 % confirmado, 35 % piso.
+    """
     return Matcher(
         cliente=cliente,
-        umbral=umbral,
         aliases=indice_aliases(cargar_aliases()),
         locales=indice_conceptos(cargar_conceptos()),
     )
@@ -255,8 +262,13 @@ with st.sidebar:
                                    value=0.08, step=0.01, format="%.2f")
         iva = st.number_input("% IVA", min_value=0.0, max_value=1.0,
                               value=0.16, step=0.01, format="%.2f")
-        umbral = st.slider("Umbral de match", min_value=30, max_value=90,
-                           value=55, help="Score mínimo para marcar una coincidencia como 'confirmada'. 55-70 recomendado.")
+
+    st.caption(
+        f"Regla fija de coincidencia: **≥{UMBRAL_CONFIRMADO} %** confirmado · "
+        f"{UMBRAL_PREFERENTE}–{UMBRAL_CONFIRMADO} % preferente · "
+        f"{PISO_BUSQUEDA} % piso. La IA parte de 60 % mínimo. "
+        "No es configurable."
+    )
 
     st.divider()
     st.subheader("🤖 IA (opcional)")
@@ -402,7 +414,7 @@ if st.session_state["fase"] != "workbench":
                         st.warning("Sin BD canónica: los APUs/Insumos quedarán vacíos.")
 
                     st.write("Comparando conceptos...")
-                    matcher = _matcher_con_locales(cost_client, umbral)
+                    matcher = _matcher_con_locales(cost_client)
                     resultados = matcher.emparejar(conceptos)
                     corr_locales = _correcciones_precios_locales(resultados)
                     st.session_state["ia_stats"] = None
@@ -413,7 +425,7 @@ if st.session_state["fase"] != "workbench":
                         if pend:
                             st.write(f"Consultando IA ({pend} pendientes)...")
                             try:
-                                from src.llm import aplicar_sugerencias
+                                from src.llm import CONFIANZA_MIN_IA, aplicar_sugerencias
                                 ia_stats: dict = {}
                                 sugerencias = _llm.resolver(
                                     resultados, buscar=matcher.candidatos_para_ia,
@@ -421,7 +433,7 @@ if st.session_state["fase"] != "workbench":
                                 aplicadas = aplicar_sugerencias(
                                     resultados, cost_client, sugerencias,
                                     auto_aplicar=_llm_cfg.get("auto_aplicar", True),
-                                    confianza_minima=_llm_cfg.get("confianza_minima", 0.85))
+                                    confianza_minima=CONFIANZA_MIN_IA)
                                 quedan = sum(1 for r in resultados
                                              if r["estado"] in ("dudoso", "sin_match"))
                                 ia_stats.update(
@@ -580,10 +592,10 @@ with col_b:
         st.rerun()
 with col_c:
     if st.button("🔄 Volver a comparar", use_container_width=True,
-                 help="Vuelve a comparar los conceptos con el umbral actual (conserva correcciones)."):
+                 help="Vuelve a comparar los conceptos con la regla fija (75/65/35) (conserva correcciones)."):
         try:
             with st.spinner("Volviendo a comparar..."):
-                matcher = _matcher_con_locales(matcher.cliente, umbral)
+                matcher = _matcher_con_locales(matcher.cliente)
                 nuevos = matcher.emparejar(st.session_state["conceptos"])
                 corr_locales = _correcciones_precios_locales(nuevos)
             st.session_state["matcher"] = matcher

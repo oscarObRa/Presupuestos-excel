@@ -323,9 +323,12 @@ producción usa `costeo_client.py`.
 
 ### 16. Política del LLM
 
-- Se invoca solo si el usuario lo activa y el score fuzzy está bajo el umbral.
-- Recibe la descripción de entrada y los 10 mejores candidatos.
-- Devuelve un top-3 con justificación corta; nunca inventa claves.
+- Se invoca solo si el usuario lo activa y trabaja sobre **todo** lo que quedó
+  debajo de 75 % (no solo los `sin_match`).
+- Recibe la descripción de entrada y los mejores candidatos.
+- Devuelve una clave con justificación corta; nunca inventa claves.
+- **Piso de confianza fijo en 60 %** (B-23): ≥ 75 % se aplica como
+  `confirmado_ia`; 60–75 % se aplica pero queda `dudoso`; < 60 % se descarta.
 - Nunca escribe en `Presupuesto`, `Insumos` ni las hojas APU: solo en `Revisión`.
 - Siempre hay confirmación humana antes de construir.
 

@@ -352,10 +352,11 @@ Variables de entorno:
    **Nivel 1** (lectura directa del JSON). La app muestra qué nivel usó.
 3. Cada concepto de entrada se **re-rankea** con: normalización, stopwords,
    filtro/penalización por unidad y cobertura ponderada por rareza (IDF).
-4. Resultado por concepto:
-   - **confirmado** — score ≥ umbral (por defecto 55). Precio tomado del catálogo.
-   - **dudoso** — score entre el piso (40) y el umbral. Precio del catálogo pero **revisar**.
-   - **sin_match** — score < piso. Se muestra en el presupuesto con **PU $0 y fila roja** para completarlo.
+4. Resultado por concepto (regla **fija**, B-23):
+   - **confirmado** — score **≥ 75**. Precio tomado del catálogo.
+   - **dudoso** — score entre **35 y 75**. Precio del catálogo pero **revisar**; se prefiere el mejor ≥ 65 antes de bajar más.
+   - **sin_match** — score **< 35**. Se muestra en el presupuesto con **PU $0 y fila roja** para completarlo.
+   - No hay umbral configurable: no se expone en la app, `config.yaml` ni la CLI.
 5. Las líneas dudosas con un precio anómalo (>12× la mediana de su unidad) se dejan en **$0** para no inflar el total.
 6. **Nada se pierde:** el `Presupuesto` incluye todos los conceptos. Las filas rojas son las que debes completar en la hoja `Revisión`.
 
@@ -466,9 +467,13 @@ Validando libro...                        ✓ 0 errores, 0 advertencias
 
 ## Política del LLM
 
-- Solo se invoca si el usuario lo activa y el score fuzzy está por debajo del umbral.
-- Recibe la descripción de entrada y los 10 mejores candidatos del catálogo.
-- Devuelve un top-3 con justificación corta; nunca inventa claves ni escribe fuera de `Revisión`.
+- Solo se invoca si el usuario lo activa. Trabaja sobre **todo** lo que quedó
+  debajo de 75 %, no solo sobre los `sin_match`.
+- Recibe la descripción de entrada y los mejores candidatos del catálogo.
+- Devuelve una clave con justificación corta; nunca inventa claves ni escribe fuera de `Revisión`.
+- **Piso de confianza fijo en 60 %** (B-23): ≥ 75 % se aplica como
+  `confirmado_ia`; 60–75 % se aplica pero la fila queda `dudoso`; < 60 % se
+  descarta. El 60 % no se configura.
 - Siempre requiere confirmación humana antes de construir.
 - Si no se activa, los casos dudosos quedan como `sin_match` para resolverse manualmente.
 

@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-03 (B-16..B-22; B-13/B-20 en borrador local)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-03 (B-16..B-23 hechos; B-13/B-20 en borrador local)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -15,6 +15,10 @@ la especificación funcional o aquí, no existe.
 > de UI). **B-13/B-20** quedan en **borrador local**: generan y validan el JSON
 > de propuesta, pero el envío real sigue **bloqueado** por el contrato v1.3
 > (R-6/R-7).
+>
+> **📌 Implementado 2026-12-03:** **B-23** fija la coincidencia en
+> **75 % confirmado / 65 % preferente / 35 % piso**, **eliminó el slider de
+> calibración del frontend** y dejó el **piso de IA en 60 % fijo**.
 >
 > **🧪 Regla durante pruebas:** mientras el usuario esté probando la app, si
 > escribe se **solo documenta aquí**; no se toca `app.py` ni `src/` y no se
@@ -61,6 +65,7 @@ la especificación funcional o aquí, no existe.
 | B-20 | **Enviar APU/concepto como propuesta a la base general (costeo)** | `HECHO (borrador local)` | JSON local validado; envío real bloqueado por R-6/R-7; ver §3 |
 | B-21 | **Abrir el APU desde el concepto y guardar ahí** | `HECHO` | opción 2 (botón + modal) 2026-12-03; ver §3 |
 | B-22 | **Lenguaje de UI: “matcheando” → “comparando/eligiendo”** | `HECHO` | solo texto 2026-12-03; identificadores intactos; ver §3 |
+| B-23 | **Regla fija de coincidencia: 75 / 65 / 35 y piso de IA 60** | `HECHO` | implementado 2026-12-03; slider de calibración eliminado; ver §3 |
 
 ---
 
@@ -355,7 +360,8 @@ Comportamiento actual (verificado en `src/llm.py`):
 - `max_items` (default **200**) es un **tope por corrida**, no el total del
   presupuesto. `lote` (default 8) es el tamaño de cada llamada.
 - Cada sugerencia puede aplicarse (`confirmado_ia`) o quedar solo como
-  propuesta visible en Revisión, según `confianza_minima` (default 0.85).
+  propuesta visible en Revisión, según `confianza_minima` (default 0.85; **B-23**
+  lo fija en **0.60 no configurable**, ver §3).
 
 Requisitos de UI:
 
@@ -571,6 +577,139 @@ Reglas (se conservaron):
   renombrar el estado rompería tests y correcciones guardadas.
 - Se revisaron también `README.md`, `docs/especificacion-funcional.md` y los
   `help=` de los widgets.
+
+### B-23 · Regla fija de coincidencia: 75 / 65 / 35 y piso de IA 60 — `HECHO`
+
+**Implementado 2026-12-03.** La regla quedó **fija** y el control de calibración
+**desapareció del frontend**.
+
+Qué se cambió:
+
+| Archivo | Cambio |
+|---|---|
+| `src/matcher.py` | Constantes `UMBRAL_CONFIRMADO = 75`, `UMBRAL_PREFERENTE = 65`, `PISO_BUSQUEDA = 35`; `Matcher` usa 75/35 por defecto (los tests pueden pasarlos explícitos). |
+| `src/llm.py` | Constantes `CONFIANZA_OBJETIVO_IA = 0.75` y `CONFIANZA_MIN_IA = 0.60` (fijas). `cargar_config_llm` **ignora** cualquier `confianza_minima` del config. `aplicar_sugerencias`: ≥75 % → `confirmado_ia`; 60–75 % → se aplica pero queda `dudoso`; <60 % → se descarta. |
+| `app.py` | **Se quitó el slider “Umbral de match”**; en su lugar una leyenda fija “≥75 % confirmado · 65–75 % preferente · 35 % piso · IA mín. 60 %”. `_matcher_con_locales()` ya no recibe `umbral`; el `help` de “Volver a comparar” dice “regla fija”. |
+| `presupuestar.py` | Se quitó el prompt “Umbral (0-100)”; se imprime la regla fija. La IA usa `CONFIANZA_MIN_IA`. |
+| `config.yaml` | Se eliminó `matcher.umbral_fuzzy` (55). Ya no hay perilla de umbral. |
+| `README.md`, `docs/especificacion-funcional.md` | Descripción de estados y política de IA con 75/65/35 y piso 60. |
+| `tests/test_matcher.py` | Prueba de la **política fija** (75/65/35 y 0.60/0.75) y del default del `Matcher`. |
+| `tests/test_workbench.py` | Prueba de la IA: 0.80 → `confirmado_ia`, 0.65 → aplica y queda `dudoso`, 0.59 → se descarta. |
+
+Verificación: suites completas en verde; AppTest sin excepciones en inicio y
+workbench, **sin sliders** en la barra lateral y con la leyenda visible.
+
+**Decisión del usuario (2026-12-03).** Elegir un umbral a mano “es tonto”.
+Siempre se quiere lo exacto, pero es imposible; el sistema debe trabajar con una
+**regla fija**, no con un slider. Sustituye el actual `Umbral de match` de la
+barra lateral y el `piso=40` del CLI.
+
+#### Escala léxica (sin IA)
+
+| Score | Decisión |
+|---|---|
+| **≥ 75 %** | **Confirmado**. Es el objetivo por defecto: el código siempre intenta estar arriba de 75. |
+| **65 – 75 %** | Se prefiere esto antes que bajar más: **dudoso**, candidato principal. |
+| **35 – 65 %** | Si no hubo nada ≥ 65, se sigue buscando hacia abajo: **dudoso** con el mejor candidato disponible. |
+| **< 35 %** | **No encontrado** (`sin_match`, PU 0). No se propone candidato. |
+
+Regla de búsqueda, en orden:
+
+1. Buscar siempre el mejor candidato **≥ 75 %** → `confirmado`.
+2. Si no hay ≥ 75 %, buscar el mejor **≥ 65 %** → `dudoso`.
+3. Si tampoco, seguir bajando hasta el **piso duro de 35 %** → `dudoso`.
+4. Por debajo de **35 %** no hay coincidencia: queda **no encontrado**.
+
+Los tres números (**75**, **65**, **35**) son **fijos**: no se exponen en la UI,
+no se leen de `config.yaml` y no se pasan por CLI. Se conservan los nombres
+internos `umbral` y `piso` para no romper tests ni correcciones guardadas, pero
+con esos valores fijos.
+
+#### Segunda pasada: IA
+
+La IA entra **después** de la búsqueda léxica y trabaja sobre **todo lo que quedó
+debajo de 75 %** (dudosos de 65–75, dudosos de 35–65 y no encontrados).
+
+- Objetivo de la IA: **llevar cada pendiente a ≥ 75 %**.
+- Si no puede llegar a 75 %, el **mínimo para aceptar su propuesta es 60 %**.
+- **El 60 % es fijo**: no se mueve, no es variable, no se configura ni se pide en
+  la UI. Hoy `confianza_minima` vale 0.85 y es configurable; debe quedar en
+  **0.60** fijo.
+- Resultado de la IA:
+  - **≥ 75 %** → se aplica (`confirmado_ia`).
+  - **60 – 75 %** → se conserva como propuesta aplicable, pero la fila sigue
+    marcada para revisión (`dudoso`); nunca se descarta por debajo de 75 si
+    llegó a 60.
+  - **< 60 %** → se descarta; el concepto sigue **no encontrado**.
+- La IA **debe volver a buscar**, no solo releer los candidatos léxicos: puede
+  proponer una clave que el fuzzy no ranked primero. La clave propuesta se
+  re-valida contra el catálogo y contra la **unidad** antes de aplicarse.
+
+#### Cambios obligatorios en el frontend (`app.py`)
+
+El usuario lo pidió explícito: **el control para calibrar el umbral debe
+desaparecer**, porque con B-23 ya no es una decisión suya.
+
+- [x] **Eliminar el slider** `st.slider("Umbral de match", min_value=30,
+  max_value=90, ...)` de la barra lateral (hoy en `app.py`, sección
+  “Sidebar: datos del proyecto”). No debe quedar ningún widget, número editable
+  ni opción de “calibrar” la coincidencia.
+- [x] Sustituirlo por una **leyenda no editable**:
+  `Regla fija: ≥75 % confirmado · 65–75 % preferente · 35 % piso · IA mín. 60 %`.
+- [x] `_matcher_con_locales(...)` deja de recibir `umbral`; el `Matcher` se crea
+  siempre con las constantes `UMBRAL_CONFIRMADO = 75` y `PISO_BUSQUEDA = 35`
+  (definidas una sola vez, p. ej. en `src/matcher.py`).
+- [x] Quitar del botón **Volver a comparar** el `help` que dice “con el umbral
+  actual”; debe decir “con la regla fija”.
+- [x] `st.session_state` no debe guardar ni exponer ningún umbral.
+
+#### Cambios en CLI, configuración, textos y pruebas
+
+- [x] `presupuestar.py`: quitar el prompt `"Umbral (0-100)"` y el texto de
+  “score mínimo”; construir el matcher con 75/35 fijos.
+- [x] `config.yaml`: eliminar `matcher.umbral_fuzzy` (hoy 55). No debe existir
+  una perilla de umbral.
+- [x] IA fija en **0.60**, no configurable: `src/llm.py` deja de usar
+  `cfg.get("confianza_minima", 0.85)` y usa la constante
+  `CONFIANZA_MIN_IA = 0.60`; `app.py` y `presupuestar.py` dejan de leer
+  `confianza_minima` de `config.yaml` y pasan esa constante.
+- [x] `README.md` (“umbral (por defecto 55)” y “piso (40)”) y
+  `docs/especificacion-funcional.md` (“bajo el umbral”) se actualizan a la regla
+  fija 75 / 65 / 35 y al 60 de IA.
+- [x] Tests: los unitarios del `Matcher` pueden seguir pasando `umbral`/`piso`
+  explícitos para probar el scoring; agregar una prueba de la **política fija**
+  (constantes 75 / 35 y `CONFIANZA_MIN_IA = 0.60`) y otra de que la app **no
+  expone** el slider.
+
+#### Efecto en la cola de revisión
+
+- La cola de **Pendientes** pasa a ser: todo lo que quedó **< 75 %** y no se
+  resolvió (incluye lo que la IA no pudo subir a 60 %).
+- Los contadores deben distinguir: **confirmados ≥75**, **dudosos 60–75**,
+  **dudosos 35–60**, **no encontrados <35** y **rescatados por IA**. No mezclar
+  “propuesto por IA” con “aplicado”.
+- El tope de 200 por corrida de IA (**B-17**) se mantiene; si quedan pendientes
+  fuera del tope, se muestran y se puede continuar en otra corrida.
+
+#### Criterio de aceptación
+
+Con scores `80 / 70 / 50 / 34` y sin IA:
+
+- `80` → confirmado.
+- `70` → dudoso (preferente, ≥65).
+- `50` → dudoso (bajó hasta 35).
+- `34` → no encontrado.
+
+Con IA y confianza `0.80 / 0.65 / 0.59`:
+
+- `0.80` → se aplica.
+- `0.65` → se aplica pero queda `dudoso` para revisión.
+- `0.59` → se descarta; sigue no encontrado.
+
+Ningún valor de umbral se puede cambiar desde la UI, `config.yaml` ni CLI.
+
+**Estado:** implementado y verificado (2026-12-03). La app ya no expone ningún
+control de calibración: la regla 75/65/35 y el piso de IA 60 % son fijos.
 
 ---
 

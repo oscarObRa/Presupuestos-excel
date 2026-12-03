@@ -14,7 +14,7 @@ sys.path.insert(0, str(RAIZ))
 from src.lector_entrada import leer_entrada
 from src.costeo_client import ClienteCosteo
 from src.matcher import Matcher
-from src.llm import cargar_config_llm, ClienteLLM, aplicar_sugerencias
+from src.llm import CONFIANZA_MIN_IA, cargar_config_llm, ClienteLLM, aplicar_sugerencias
 
 ENTRADA = r"H:\Mi unidad\ICEL\PUs\CASA VENADO\VENADO.xlsx"
 IDS = {"M-01", "M-02", "S-45", "CAR-03"}
@@ -53,7 +53,7 @@ for s in sugerencias:
 
 aplicadas = aplicar_sugerencias(resultados, cliente, sugerencias,
                                 auto_aplicar=cfg.get("auto_aplicar", True),
-                                confianza_minima=cfg.get("confianza_minima", 0.85))
+                                confianza_minima=CONFIANZA_MIN_IA)
 print(f"Aplicadas al presupuesto: {aplicadas}")
 for r in resultados:
     if r.get("clave_ia"):

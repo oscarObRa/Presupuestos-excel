@@ -265,10 +265,9 @@ def main(
     financiamiento = float(typer.prompt("    % Financiamiento", default="0.0135"))
     utilidad = float(typer.prompt("    % Utilidad", default="0.08"))
     iva = float(typer.prompt("    % IVA", default="0.16"))
-    console.print("    [dim]Umbral: score mínimo para marcar una coincidencia como 'confirmada'.[/]")
-    console.print("    [dim]  55-70: recomendado (buen balance)[/]")
-    console.print("    [dim]  >80: estricto (marca mas como dudoso, pero el presupuesto igual se llena)[/]")
-    umbral_fuzzy = int(typer.prompt("    Umbral (0-100)", default="55"))
+    console.print("    [dim]Regla fija: ≥75 % confirmado · 65–75 % preferente · "
+                  "35 % piso · IA mín. 60 %.[/]")
+    console.print("    [dim]No es configurable (B-23).[/]")
 
     proyecto = {
         "nombre": nombre_proy,
@@ -287,12 +286,12 @@ def main(
     # =====================================================================
     # 4. MATCHEO AUTOMÁTICO
     # =====================================================================
-    titulo("MATCHEO DE CONCEPTOS")
+    titulo("COMPARACIÓN DE CONCEPTOS")
     console.print("  [dim]Comparando contra el catalogo PONTEM...[/]\n")
 
     paso(1, "Comparando conceptos...")
     matcher = Matcher(
-        cliente=cost_client, umbral=umbral_fuzzy, piso=40,
+        cliente=cost_client,
         aliases=indice_aliases(cargar_aliases()),
         locales=indice_conceptos(cargar_conceptos()),
     )
@@ -314,7 +313,12 @@ def main(
 
     # ---- IA opcional para dudosos / sin coincidencia ----
     try:
-        from src.llm import cargar_config_llm, ClienteLLM, aplicar_sugerencias
+        from src.llm import (
+            CONFIANZA_MIN_IA,
+            ClienteLLM,
+            aplicar_sugerencias,
+            cargar_config_llm,
+        )
         llm_cfg = cargar_config_llm(str(SCRIPT_DIR / "config.yaml"))
         llm = ClienteLLM(llm_cfg)
         pendientes_ia = sum(1 for r in resultados if r["estado"] in ("dudoso", "sin_match"))
@@ -335,7 +339,7 @@ def main(
                     # ese contrato (igual que el flujo web).
                     aplicadas = aplicar_sugerencias(resultados, cost_client, sugerencias,
                                                     auto_aplicar=llm_cfg.get("auto_aplicar", True),
-                                                    confianza_minima=llm_cfg.get("confianza_minima", 0.85))
+                                                    confianza_minima=CONFIANZA_MIN_IA)
                     ok(f"IA revisó {len(sugerencias)} conceptos, aplicó {aplicadas}")
                     stats = matcher.stats_matcheo(resultados)
     except Exception as e:

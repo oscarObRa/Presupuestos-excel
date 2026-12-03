@@ -37,6 +37,13 @@ except ImportError:  # pragma: no cover
 
 
 # ---------------------------------------------------------------------------
+# Política fija de la IA (B-23): no configurable
+# ---------------------------------------------------------------------------
+CONFIANZA_OBJETIVO_IA = 0.75  # la IA intenta llevar cada pendiente a >= 75 %
+CONFIANZA_MIN_IA = 0.60       # mínimo para aceptar una sugerencia (fijo)
+
+
+# ---------------------------------------------------------------------------
 # Configuración
 # ---------------------------------------------------------------------------
 
@@ -146,7 +153,9 @@ def cargar_config_llm(config_path: str = "config.yaml") -> dict:
         "max_items": int(cfg.get("max_items", 200)),
         "max_candidatos": int(cfg.get("max_candidatos", 8)),
         "auto_aplicar": bool(cfg.get("auto_aplicar", True)),
-        "confianza_minima": float(cfg.get("confianza_minima", 0.85)),
+        # B-23: el piso de confianza de la IA es fijo. Si el config trae otra
+        # cosa se ignora a propósito.
+        "confianza_minima": CONFIANZA_MIN_IA,
     }
 
 
@@ -368,14 +377,19 @@ def _limpiar_json(texto: str) -> str:
 
 def aplicar_sugerencias(resultados: list[dict], indice, sugerencias: list[dict],
                         auto_aplicar: bool = True,
-                        confianza_minima: float = 0.85) -> int:
+                        confianza_minima: float = CONFIANZA_MIN_IA) -> int:
     """Escribe las sugerencias de la IA en los resultados.
 
     - Guarda clave_ia, confianza_ia, motivo_ia (para la hoja Revisión).
-    - Si auto_aplicar y la clave es válida y la confianza >= confianza_minima,
-      actualiza clave_sugerida / PU / estado. Con confianza menor la clave IA
-      queda SOLO como sugerencia visible en Revision: la IA sugiere, el
-      usuario confirma (principio del workbench, docs/funciones_futuro.md 7).
+    - Si auto_aplicar y la clave es válida y la confianza >= confianza_minima
+      (60 % fijo, B-23), actualiza clave_sugerida / PU / estado. Con confianza
+      menor la clave IA queda SOLO como sugerencia visible en Revision: la IA
+      sugiere, el usuario confirma (principio del workbench).
+
+    Estados (B-23):
+    - confianza >= 75 % -> `confirmado_ia` (se aplica).
+    - confianza 60-75 % -> se aplica pero queda `dudoso` para revisión.
+    - confianza < 60 %  -> no se aplica; el concepto sigue pendiente.
 
     Devuelve cuántas sugerencias aplicadas al presupuesto.
     """
@@ -410,7 +424,11 @@ def aplicar_sugerencias(resultados: list[dict], indice, sugerencias: list[dict],
             r["descripcion_sugerida"] = c.get("descripcion", "")
             r["unidad_sugerida"] = c.get("unidad", "")
             r["pu_sugerido"] = c.get("precio_unitario", 0)
-            r["estado"] = "confirmado_ia"
+            # B-23: solo se confirma con >= 75 %; entre 60 y 75 se aplica pero
+            # la fila sigue en revisión (dudoso).
+            r["estado"] = ("confirmado_ia"
+                           if float(conf or 0) >= CONFIANZA_OBJETIVO_IA
+                           else "dudoso")
             r["metodo"] = "llm"
             aplicadas += 1
 

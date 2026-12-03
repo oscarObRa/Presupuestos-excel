@@ -13,7 +13,7 @@ Uso:
     from src.costeo_client import ClienteCosteo
 
     cliente = ClienteCosteo()  # descubre repo automáticamente
-    m = Matcher(cliente=cliente, umbral=55, piso=40)
+    m = Matcher(cliente=cliente)  # regla fija: 75 confirmado / 35 piso (B-23)
     resultados = m.emparejar(conceptos_entrada)
 """
 
@@ -99,19 +99,33 @@ def tokens(texto: str) -> list[str]:
 
 
 # =============================================================================
+# Política fija de coincidencia (B-23)
+# =============================================================================
+# Regla del producto, no configurable: no se expone en la UI, ni en
+# config.yaml, ni en la CLI. Los tests pueden pasar umbral/piso explícitos
+# para ejercitar el scoring, pero la app y el CLI usan siempre estos valores.
+UMBRAL_CONFIRMADO = 75   # score >= 75 -> confirmado
+UMBRAL_PREFERENTE = 65   # mejor candidato preferente antes de bajar más
+PISO_BUSQUEDA = 35       # score < 35 -> sin_match (no encontrado)
+
+
+# =============================================================================
 # Matcher (usa ClienteCosteo como fuente)
 # =============================================================================
 
 class Matcher:
     """Emparejador mejorado usando ClienteCosteo (buscador oficial Nivel 3)."""
 
-    def __init__(self, cliente: "ClienteCosteo", umbral: int = 55, piso: int = 40,
+    def __init__(self, cliente: "ClienteCosteo", umbral: int = UMBRAL_CONFIRMADO,
+                 piso: int = PISO_BUSQUEDA,
                  aliases: Optional[dict] = None, locales: Optional[dict] = None):
         """
         Args:
             cliente: ClienteCosteo ya inicializado (con repo descubierto).
-            umbral: score mínimo (0-100) para estado 'confirmado'.
-            piso: score mínimo (0-100) para incluir como 'dudoso' (debajo -> sin_match).
+            umbral: score mínimo (0-100) para estado 'confirmado'. Fijo en 75
+                para la app/CLI; los tests pueden pasarlo explícito.
+            piso: score mínimo (0-100) para incluir como 'dudoso' (debajo ->
+                sin_match). Fijo en 35 para la app/CLI.
             aliases: dict texto+unidad normalizados -> registro de alias local.
             locales: dict LOCAL-xxxx -> concepto local (B-18).
         """

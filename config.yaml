@@ -3,9 +3,10 @@
 # Valores por defecto para la CLI.
 # El usuario puede sobrescribirlos en cada ejecución.
 
-# --- Matcheo ---
+# --- Comparación ---
 matcher:
-  umbral_fuzzy: 55           # 0-100. Score mínimo para 'confirmado' (55-70 recomendado)
+  # La regla de coincidencia es fija (B-23): 75 % confirmado, 35 % piso.
+  # No hay umbral configurable.
   limite_candidatos: 10      # Nº de candidatos a mostrar en Revisión por concepto dudoso
   usar_llm: false            # Invocar IA para mapeos dudosos (ver sección llm)
 
