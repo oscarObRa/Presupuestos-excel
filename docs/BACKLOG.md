@@ -468,6 +468,11 @@ importar con su importador.
 
 ### B-21 · Abrir el APU con doble clic desde el concepto y guardar ahí — `PENDIENTE`
 
+**Estado 2026-12-03:** el usuario probó el doble clic y no abre nada. Es lo
+esperado: **B-21 no está implementado** (no existe `on_select`, `dblclick` ni
+componente de doble clic en el código). Sigue `PENDIENTE`. El usuario insiste en
+el **doble clic real**; la selección de fila + botón es solo un paliativo.
+
 **Preferencia de UX del usuario (2026-12-01).** En vez de ir a la pestaña APU y
 buscar el concepto en un `selectbox`, quiere **dar doble clic al concepto en la
 lista** y que se abra su **APU editable**, con el botón **Guardar** ahí mismo.
