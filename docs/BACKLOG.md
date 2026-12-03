@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-01 (B-16..B-21; prueba manual en curso)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-02 (B-16..B-22; arreglos y solo-documentación)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -12,6 +12,11 @@ la especificación funcional o aquí, no existe.
 > sin ramas hijas. Hechos: **B-16** (cola pendientes/resueltos), **B-17**
 > (contadores de IA), **B-19** (ajustar el PU de todos). Siguen: **B-21**,
 > **B-18**, **B-20**.
+>
+> **🧪 Regla durante pruebas:** mientras el usuario esté probando la app, si
+> escribe se **solo documenta aquí**; no se toca `app.py` ni `src/` y no se
+> reinicia Streamlit. Cada cambio de código obliga a reiniciar la prueba desde
+> cero.
 
 ---
 
@@ -52,6 +57,7 @@ la especificación funcional o aquí, no existe.
 | B-19 | **Ajustar el PU de todos los conceptos (pendientes y resueltos)** | `HECHO` | implementado 2026-12-02; tests en verde; ver §3 |
 | B-20 | **Enviar APU/concepto como propuesta a la base general (costeo)** | `PENDIENTE` | requiere B-13/R-6/R-7; ver §3 |
 | B-21 | **Abrir el APU con doble clic desde el concepto y guardar ahí** | `PENDIENTE` | UX de B-19; ver §3 |
+| B-22 | **Lenguaje de UI: “matcheando” → “comparando/eligiendo”** | `PENDIENTE` | solo texto; no implementar hasta que el usuario lo pida; ver §3 |
 
 ---
 
@@ -494,6 +500,35 @@ Realidad técnica (Streamlit **1.67.0** instalado):
 Criterio de aceptación: abrir un concepto (doble clic, o selección + “Abrir”)
 muestra su APU editable; **Guardar** refleja el cambio en Presupuesto/Vista
 previa y deja la fila como resuelta; nada se escribe al canónico.
+
+### B-22 · Lenguaje de UI: “matcheando” → “comparando/eligiendo” — `PENDIENTE`
+
+**Preferencia del usuario (2026-12-02).** “Matcheando” no existe en español.
+Cambiar los textos **visibles** por español natural: **“comparando”** o
+**“eligiendo”**.
+
+Cadenas visibles a cambiar (solo texto, no identificadores):
+
+| Archivo | Texto actual | Propuesta |
+|---|---|---|
+| `app.py` | `Matcheando conceptos...` | `Comparando conceptos...` |
+| `app.py` | botón `🔄 Re-matchear` | `🔄 Volver a comparar` |
+| `app.py` | spinner `Re-matcheando...` | `Volviendo a comparar...` |
+| `app.py` | error `No se pudo re-matchear` | `No se pudo volver a comparar` |
+| `app.py` | `Sin match` / `sin match` | `Sin coincidencia` / `sin coincidencia` |
+| `presupuestar.py` | `Matcheando conceptos...`, `matcheo`, `sin match` | `Comparando...`, `comparación`, `sin coincidencia` |
+| `src/constructor.py` | “resultados del matcheo” (texto de la hoja Revisión) | “resultados de la comparación” |
+
+Reglas:
+
+- **No renombrar identificadores internos**: `Matcher`, `matcher`,
+  `resultados_matcheo`, `stats_matcheo`, ni los valores de estado
+  `sin_match` / `metodo="sin_match"`. Solo cambia el **texto visible**;
+  renombrar el estado rompería tests y correcciones guardadas.
+- Revisar también `README.md`, `docs/especificacion-funcional.md` y los
+  `help=` de los widgets.
+- **No implementar hasta que el usuario lo pida:** cada cambio de código
+  reinicia la app y obliga a empezar la prueba de cero.
 
 ---
 
