@@ -54,7 +54,7 @@ la especificación funcional o aquí, no existe.
 | B-08 | `src/indexador.py`: solo lo usan scripts de prueba | `PENDIENTE` | decidir si se mueve |
 | B-09 | Descartes silenciosos en `src/apu_source.py` | `PENDIENTE` | medido: 0.03 %, no material |
 | B-10 | Purgar objetos no referenciados en GitHub | `PENDIENTE` | ver §5 (riesgos) |
-| B-11 | Commitear el requerimiento en el repo de costeos | `PENDIENTE` | ver §4 |
+| B-11 | Commitear el requerimiento en el repo de costeos | `HECHO` | commiteado en costeo (`5edec58`), verificado 2026-12-03 |
 | B-12 | **Bidireccionalidad: devolver cambios a costeo** | `PENDIENTE` | diseño cerrado en `b0912da`; requiere R-6..R-8 (ver §3) |
 | B-13 | Exportador de propuestas (`src/retorno_costeo.py`) | `HECHO` | sesión + lector del .xlsx + CLI `--exportar-propuesta` (2026-12-03); ver §3 |
 | B-14 | Consumir la composición de cuadrillas de la canónica | `PENDIENTE` | depende de R-9 (ver §3) |
@@ -733,8 +733,8 @@ control de calibración: la regla 75/65/35 y el piso de IA 60 % son fijos.
 ## 4. Requerimientos al repo `C:\Pontem_dev\costeo` — `REQUIERIE COSTEO`
 
 Documento completo (con métricas verificadas):
-**`C:\Pontem_dev\costeo\docs\REQUERIMIENTOS_CARRIL_APUS.md`** — *sin commitear
-en ese repo* (ver B-11).
+**`C:\Pontem_dev\costeo\docs\REQUERIMIENTOS_CARRIL_APUS.md`** — **ya commiteado
+en ese repo** (commit `5edec58`, árbol limpio); B-11 cerrado.
 
 | # | Requerimiento | Impacto medido |
 |---|---|---|
