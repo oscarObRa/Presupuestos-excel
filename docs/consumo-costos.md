@@ -1,6 +1,43 @@
 # Cómo consumir el sistema de costos PONTEM desde otros repos
 
-**Actualizado:** 2026-11-26 — alineado con el contrato publicado **v1.2**
+**Actualizado:** 2026-12-04 — **modelo vivo** (una sola fuente de verdad).
+
+## Modelo vivo — la BD canónica es la fuente (VIGENTE)
+
+```
+C:\Pontem_dev\costeo\costos_canonico.db
+```
+
+- **No hay copias, ni versiones, ni snapshots.** Costeo es el único dueño de la
+  base; los consumidores la consultan **read-only**.
+- Se define `PONTEM_COSTOS_DB` como **variable de entorno de usuario** para que
+  todos los repos la hereden sin tocar código:
+
+  ```powershell
+  [Environment]::SetEnvironmentVariable(
+      "PONTEM_COSTOS_DB",
+      "C:\Pontem_dev\costeo\costos_canonico.db",
+      "User")
+  ```
+
+- La interfaz de consulta es `pontem_costos.consultas_sql` (read-only, vistas
+  públicas) o SQL directo contra las mismas vistas.
+- Cuando Costeo crece, todos ven los cambios al instante. El paquete
+  `dist/contrato_costos/<versión>/` queda **solo como respaldo legacy**.
+- **Etapa compartida (futuro):** la misma BD en SQLite Cloud; cada consumidor se
+  conecta con su token. Cambia el transporte de `conectar()`, no la arquitectura.
+
+> **Nota de rendimiento:** `v_concepto_publicado` materializa varias vistas
+> (~3.4 s por consulta). El consumidor carga el catálogo **una vez por sesión**
+> y busca en memoria; las claves nuevas se piden a `consultas_sql`.
+
+---
+
+## Contrato legacy (JSON / snapshot v1.2)
+
+> Se conserva para el modo `PONTEM_COSTOS_JSON` y para el respaldo sin BD viva.
+
+**Referencia:** contrato publicado **v1.2**
 (`C:\Pontem_dev\costeo\dist\contrato_costos\1.2.0\`).
 
 > **Regla del contrato** (`LEEME.md` del paquete publicado):
@@ -10,6 +47,7 @@
 > Es decir: consume `dist/contrato_costos/<versión>/` (o las variables de
 > entorno), nunca `costos.db`, ni `costos_unitarios/`, ni los Excel de
 > `PU2026\`.
+
 
 ---
 
@@ -193,12 +231,12 @@ hay superficie estable: no construyas contra esto.
 
 ---
 
-## Variables de entorno (contrato v1.2)
+## Variables de entorno
 
 | Variable | Para qué |
 |---|---|
-| `PONTEM_COSTOS_DB` | ruta exacta de la BD canónica (snapshot o BD viva) |
-| `PONTEM_COSTOS_JSON` | ruta exacta del catálogo JSON |
+| `PONTEM_COSTOS_DB` | ruta exacta de la BD canónica **viva** (modelo vigente) |
+| `PONTEM_COSTOS_JSON` | ruta exacta de un catálogo JSON (modo legacy, explícito) |
 
 ---
 

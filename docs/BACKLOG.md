@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-03 (B-16..B-24 hechos; B-13/B-20 en borrador local)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-04 (B-16..B-25 hechos; modelo vivo sin snapshots)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -67,7 +67,8 @@ la especificación funcional o aquí, no existe.
 | B-21 | **Abrir el APU desde el concepto y guardar ahí** | `HECHO` | opción 2 (botón + modal) 2026-12-03; ver §3 |
 | B-22 | **Lenguaje de UI: “matcheando” → “comparando/eligiendo”** | `HECHO` | solo texto 2026-12-03; identificadores intactos; ver §3 |
 | B-23 | **Regla fija de coincidencia: 75 / 65 / 35 y piso de IA 60** | `HECHO` | implementado 2026-12-03; slider de calibración eliminado; ver §3 |
-| B-24 | **Procedencia de los costos de referencia (¿vienen de costeo?)** | `HECHO (verificado)` | todo el precio sale del paquete publicado 1.2.0; 3 excepciones documentadas; ver §3 |
+| B-24 | **Procedencia de los costos de referencia (¿vienen de costeo?)** | `HECHO (verificado)` | todo el precio sale de costeo; 3 excepciones documentadas; ver §3 |
+| B-25 | **Modelo vivo: la BD canónica es la única fuente (sin snapshots)** | `HECHO` | implementado 2026-12-04; `PONTEM_COSTOS_DB` de usuario; catálogo+APUs de la BD viva; ver §3 |
 
 ---
 
@@ -779,6 +780,53 @@ Reglas que el código ya respeta:
 4. Los parámetros de indirectos/utilidad/IVA son **supuestos del proyecto**
    (editables en `Variables`), no costos de referencia: no deben venir de costeo.
 
+> **Actualizado 2026-12-04 (B-25):** el camino por defecto ya no es el paquete
+> publicado, sino la **BD canónica viva**. La tabla de arriba describe el origen
+> de cada dato; la fila del "paquete publicado 1.2.0" debe leerse como "BD viva"
+> (hoy 20,396 conceptos · 6,693 APUs). El snapshot quedó como respaldo legacy.
+
+---
+
+### B-25 · Modelo vivo: la BD canónica es la única fuente — `HECHO`
+
+**Decisión del usuario (2026-12-04).** Los repos son locales y personales: una
+sola fuente de verdad, sin copias, sin versiones, sin snapshots.
+
+```
+C:\Pontem_dev\costeo\costos_canonico.db
+```
+
+`PONTEM_COSTOS_DB` se define como **variable de entorno de usuario**
+(`[Environment]::SetEnvironmentVariable(..., "User")`) para que **todos los
+repos la hereden** sin tocar código.
+
+| Archivo | Cambio |
+|---|---|
+| `src/costeo_client.py` | Nuevo **modo BD**: el catálogo se lee de `v_concepto_publicado` (`?mode=ro`). `ruta_bd_canonica()` resuelve `PONTEM_COSTOS_DB` → `<repo>/costos_canonico.db`. `info_fuente_costos()` describe la fuente (modo, ruta, conceptos, APUs, esquema). `por_clave()` cae a `pontem_costos.consultas_sql.obtener_concepto` para claves nuevas. |
+| `src/apu_db.py` | `_descubrir_db()` ahora prefiere la **BD viva** del repo antes que el snapshot publicado (que queda como respaldo). |
+| `app.py` | La barra lateral muestra **“Catálogo vivo (BD canónica)”** con `6,693 APUs · 20,396 conceptos · MXN · read-only` y la ruta. Se quitó el requisito de `indice_path` (en modo BD no hay JSON). |
+| `presupuestar.py` | El chequeo de disponibilidad ya no exige JSON. |
+| Tests | `tests/test_costeo_client.py`: modo BD, prioridad de `PONTEM_COSTOS_DB` sobre el snapshot, BD del repo sin variable, y ausencia de fuente (no inventa catálogo). |
+
+**Rendimiento (medido):** `v_concepto_publicado` materializa varias vistas y
+cuesta **~3.4 s por consulta** (plan: `MATERIALIZE v_apu_subtotales`,
+`v_insumo_costo_base`, `v_equipo_costo_hora`, `v_apu_costo_expandido`…). Por eso
+el catálogo se carga **una vez por sesión** (~1.4 s) y la búsqueda se hace en
+memoria con descripciones ya normalizadas (**~15 ms**); si se buscara con la API
+en cada concepto serían minutos por archivo. La API `consultas_sql` se usa para
+claves que no estaban al cargar.
+
+**Verificado end-to-end (2026-12-04):** `ClienteCosteo` → 20,396 conceptos;
+`ProveedorAPU` → 6,693 APUs / 23,986 líneas; matcher 0.64 s; libro construido y
+validado con **0 errores**; AppTest sin excepciones y con la leyenda de la BD
+viva. El proceso de Streamlit se reinició: liberó el archivo bloqueado
+`dist/contrato_costos/1.2.0/costos_canonico.db` (ya se puede borrar el snapshot).
+
+**Pendiente en Costeo (nuevo R-11):** `v_concepto_publicado` es caro de
+materializar por consulta; conviene una vista delgada (solo columnas del
+catálogo) o un índice/FTS que no arrastre las vistas de costos. Mientras tanto,
+el consumidor cachea en memoria.
+
 ---
 
 ## 4. Requerimientos al repo `C:\Pontem_dev\costeo` — `REQUIERIE COSTEO`
@@ -797,19 +845,19 @@ en ese repo** (commit `5edec58`, árbol limpio); B-11 cerrado.
 | R-6 | Importador de propuestas de retorno: `costos_unitarios/herramientas/importar_propuesta.py` (JSON → UPSERT en `conceptos` / `insumo_precios` / `cuadrilla_integrantes`, con validación, `--dry-run` y registro en `migracion_log`) | habilita B-13 |
 | R-7 | Publicar la superficie de retorno en el contrato (versión **1.3**): formato del payload + CLI del importador | el consumidor necesita un contrato, no una convención |
 | R-8 | Política de prioridad para un PU devuelto (limpiar el publicado congelado / registrar override / solo alertar) | hoy un PU devuelto **no mandaría**: `publicado > APU > manual` |
-| R-9 | Publicar una versión nueva (1.3.0) con lo que ya está en la BD viva y no en el snapshot 1.2.0: `cuadrilla_integrantes` 363, `categorias_mo` 33, `equipo_consumos` 105, y 14,541 conceptos vs 12,927 | el consumidor usa el snapshot por defecto → hoy no ve cuadrillas ni consumos |
+| R-9 | Publicar una versión nueva (1.3.0) con lo que ya está en la BD viva y no en el snapshot 1.2.0: `cuadrilla_integrantes` 363, `categorias_mo` 33, `equipo_consumos` 105 | **ya no bloquea** al consumidor: B-25 lee la BD viva; queda para quien use el paquete legacy |
+| R-10 | Publicar el **índice de matrices** (`PU2026`) como artefacto de Costeo | es la única fuente de costo que sigue viviendo fuera del repo (Drive) |
+| R-11 | Vista delgada del catálogo: `v_concepto_publicado` materializa `v_apu_subtotales`, `v_insumo_costo_base`, `v_equipo_costo_hora` y `v_apu_costo_expandido` → **~3.4 s por consulta** | el consumidor debe cachear 20k conceptos por sesión; una vista/FTS delgado lo haría instantáneo |
 
-**Contexto:** el catálogo está completo (12,927 conceptos en el snapshot
-publicado; 14,541 en la BD viva, 0 colisiones); el hueco es el carril de APUs
-(838 de 9,348) y las cuadrillas.
+**Contexto:** la BD viva tiene 20,396 conceptos publicados, 6,693 APUs,
+23,986 líneas y 26,825 insumos (medido 2026-12-04). El consumidor ya la usa
+directamente (B-25); el snapshot quedó como respaldo legacy.
 
 **Prioridad para el repo de costeos (propuesta):**
-R-3 > R-2 > R-1 > R-8 > R-6 > R-7 > R-9 > R-4 > R-5.
+R-11 > R-3 > R-2 > R-1 > R-8 > R-6 > R-7 > R-10 > R-4 > R-5.
 
-> Nota: R-6, R-7, R-8 y R-9 son **nuevos** (2026-11-26) y nacen del requisito de
-> bidireccionalidad (B-12). No están todavía en
-> `C:\Pontem_dev\costeo\docs\REQUERIMIENTOS_CARRIL_APUS.md`, que sigue
-> enfocado en el carril de APUs.
+> Nota: R-6, R-7, R-8, R-9, R-10 y R-11 son **nuevos** (2026-11-26 / 2026-12-04)
+> y nacen de la bidireccionalidad (B-12) y del modelo vivo (B-25).
 
 ---
 
@@ -833,11 +881,11 @@ R-3 > R-2 > R-1 > R-8 > R-6 > R-7 > R-9 > R-4 > R-5.
 | Riesgo | Impacto | Mitigación |
 |---|---|---|
 | GitHub conserva los objetos no referenciados tras el force push (hasta ~90 días) | el blob de 12.3 MB puede seguir accesible por SHA | B-10: pedir purga a soporte de GitHub |
-| La canónica solo trae 838 de 9,348 APUs | sin acceso a `G:\Mi unidad\Costos\PU2026\` se pierde el desglose fallback | hasta que R-1..R-3 cierren |
+| La canónica trae 6,693 APUs (2026-12-04); el fallback de matrices cubre el resto | sin acceso a `G:\Mi unidad\Costos\PU2026\` se pierde el desglose fallback | R-1..R-3 y R-10 |
 | El `$/Jornal` se edita a mano | error humano en el costo de mano de obra | el validador avisa si una cuadrilla queda en $0 |
-| **806 de 838 APUs** (BD viva) tienen PU publicado que difiere >1 % del APU | si el repo de costeos limpia los publicados, **los PU cambian** | avisar antes de ejecutar `migrar_costos_db.py --sin-concelar` |
+| Un cambio de Costeo se ve al instante en el consumidor | si Costeo está a media carga, el consumidor puede leer un estado intermedio | la lectura es read-only y por transacción (WAL); B-25 quitó el snapshot a propósito |
 | `cache/` se regenera en ~231 s la primera vez | la primera ejecución con fallback es lenta | es local y automático |
-| El snapshot publicado (1.2.0) va por detrás de la BD viva | el consumidor no ve 363 integrantes de cuadrilla, 33 categorías, 105 consumos de equipo ni 1,614 conceptos extra | R-9: publicar 1.3.0 |
+| `v_concepto_publicado` cuesta ~3.4 s por consulta | buscar contra la vista en cada concepto haría la app inusable | el consumidor cachea el catálogo una vez por sesión; R-11 propone una vista delgada |
 | Un PU devuelto por el consumidor no tendría efecto | `publicado > APU > manual` deja al precio congelado por encima | R-8: definir la política antes del primer retorno |
 | El retorno sin contrato se vuelve un acuerdo informal | cada consumidor inventaría su propio formato | R-7: publicarlo en el contrato v1.3 |
 
@@ -849,8 +897,8 @@ R-3 > R-2 > R-1 > R-8 > R-6 > R-7 > R-9 > R-4 > R-5.
 - Al abrir uno nuevo: añadirlo a §1 y a §3 (o §4 si es del repo de costeos).
 - Los números de este backlog se **miden**, no se estiman: si cambia el
   contrato publicado (v1.3.0), hay que re-medir y actualizar §4.
-- Las cifras de la canónica se miden sobre **las dos** bases, porque difieren:
-  el snapshot publicado (`C:\Pontem_dev\costeo\dist\contrato_costos\1.2.0\costos_canonico.db`,
-  12,927 conceptos) y la BD viva
-  (`C:\Pontem_dev\costeo\costos_canonico.db`, 14,541 conceptos). El consumidor
-  usa el snapshot por defecto (verificado: `src/apu_db.py::_descubrir_db`).
+- Las cifras de la canónica se miden sobre la **BD viva** (modelo vigente desde
+  B-25): `C:\Pontem_dev\costeo\costos_canonico.db` (2026-12-04: 20,396
+  conceptos · 6,693 APUs · 23,986 líneas · 26,825 insumos). El consumidor usa
+  la BD viva por defecto (`src/apu_db.py::_descubrir_db`); el snapshot
+  `dist/contrato_costos/<versión>/` solo se usa como respaldo.

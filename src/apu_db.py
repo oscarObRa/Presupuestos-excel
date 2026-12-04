@@ -5,6 +5,19 @@ Proveedor de APUs sobre la **BD canónica de costos** (`costos_canonico.db`),
 según el contrato de consumo v1.2 del repo de costeos
 (`docs/CONTRATO_CONSULTA_COSTOS_SQL.md` y el `LEEME.md` del paquete publicado).
 
+MODELO VIVO (vigente desde 2026-12-03)
+-------------------------------------
+Una sola fuente de verdad: la BD canónica de Costeo.
+
+    C:\\Pontem_dev\\costeo\\costos_canonico.db
+
+- `PONTEM_COSTOS_DB` (variable de entorno de usuario) apunta a esa ruta; sin
+  ella se usa `<repo de costeo>/costos_canonico.db`.
+- Cuando Costeo actualiza la BD, el consumidor ve el cambio al instante: no
+  hay copias, ni versiones, ni snapshots.
+- El snapshot publicado (`dist/contrato_costos/<versión>/`) queda solo como
+  respaldo cuando no hay BD viva disponible.
+
 Reglas del contrato que este módulo respeta:
 
 - La BD se abre **read-only** (`?mode=ro`).
@@ -96,8 +109,10 @@ def _ordinar_version(v: str):
 def _descubrir_db(repo: Optional[str | Path] = None) -> Optional[Path]:
     """Encuentra la BD canónica.
 
-    Orden: variable `PONTEM_COSTOS_DB` -> snapshot publicado -> canónica en la
-    raíz del repo -> repo de costeo entre carpetas hermanas.
+    Modelo vivo (vigente): la BD viva del repo de Costeo es la fuente de verdad.
+
+    Orden: variable `PONTEM_COSTOS_DB` -> BD viva del repo (`costos_canonico.db`)
+    -> snapshot publicado (legacy) -> repo de costeo entre carpetas hermanas.
     """
     env = os.environ.get("PONTEM_COSTOS_DB")
     if env and Path(env).exists():
@@ -106,10 +121,14 @@ def _descubrir_db(repo: Optional[str | Path] = None) -> Optional[Path]:
     candidatos: list[Path] = []
     if repo:
         r = Path(repo)
+        # (1) BD viva: la fuente de verdad (modelo vivo)
+        viva = r / "costos_canonico.db"
+        if viva.exists():
+            candidatos.append(viva)
+        # (2) snapshot publicado (legacy)
         snap = _version_snapshot(r)
         if snap:
             candidatos.append(snap)
-        candidatos.append(r / "costos_canonico.db")
     try:
         from src.costeo_client import descubrir_repo_costeo
         r2 = descubrir_repo_costeo()

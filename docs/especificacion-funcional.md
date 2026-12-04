@@ -1,8 +1,14 @@
 # ESPECIFICACIÓN FUNCIONAL
 ## Sistema de presupuestación PONTEM — `presupuestar.py` / `app.py`
 
-**Versión:** 2.0 | 2026-11-26 — alineada con el contrato de consumo v1.2 del
-repo de costeos (`C:\Pontem_dev\costeo\dist\contrato_costos\1.2.0\`)
+**Versión:** 2.1 | 2026-12-04 — **modelo vivo**: la BD canónica de Costeo
+(`C:\Pontem_dev\costeo\costos_canonico.db`) es la única fuente de verdad.
+
+> Changelog de esta versión: se elimina el snapshot como mecanismo de consumo.
+> El catálogo y los APUs se leen de la BD viva en modo read-only (vistas
+> públicas). `PONTEM_COSTOS_DB` se define a nivel de usuario para que todos los
+> repos la hereden. El paquete `dist/contrato_costos/<versión>/` queda como
+> respaldo legacy.
 
 > Changelog de esta versión: el presupuesto pasó de cotizar el PU del catálogo
 > por `VLOOKUP` a cotizar el **PU oficial del modelo canónico**
@@ -33,8 +39,8 @@ El sistema:
 1. Pide por CLI (o por la app web) la ruta del archivo de entrada; descubre
    solo el repo de costeos y la plantilla.
 2. Copia la plantilla a la carpeta de salida. Nunca modifica el original.
-3. **Consume el catálogo** por el contrato publicado (`catalogo_costos.json` del
-   paquete `dist/contrato_costos/<versión>/`).
+3. **Consume el catálogo** desde la BD canónica viva
+   (`v_concepto_publicado`), en modo read-only.
 4. **Consume la BD canónica** (`costos_canonico.db`) en modo read-only para el
    desglose de los APUs y para el PU que manda.
 5. Lee el archivo de entrada (4 o 5 columnas).
@@ -73,15 +79,15 @@ hoja `Parametros` queda oculta en el libro final.
 
 ### 3. Contrato de consumo del repo de costeos
 
-El consumidor se ata al **artefacto publicado**, no al interior del repo:
+El consumidor usa la **BD canónica viva** (read-only), no copias ni snapshots:
 
 | Superficie | Para qué | Dónde |
 |---|---|---|
-| `catalogo_costos.json` | clave → precio unitario | `dist/contrato_costos/<versión>/` |
-| `buscador_costos.py` | búsqueda de candidatos (nivel 3) | raíz del repo de costeos |
-| `costos_canonico.db` (read-only) | APU, rendimientos, origen del precio | `dist/contrato_costos/<versión>/` |
+| `v_concepto_publicado` | catálogo (clave → descripción, unidad, PU) | vista pública de la BD viva |
+| `costos_canonico.db` (read-only) | APU, rendimientos, origen del precio | `C:\Pontem_dev\costeo\costos_canonico.db` (o `PONTEM_COSTOS_DB`) |
 | `v_concepto_pu` | **el PU que manda** y su origen | vista pública |
 | `v_apu_resumen`, `v_apu_linea_costo` | desglose valuado del APU | vistas públicas |
+| `catalogo_costos.json` | **respaldo legacy** si no hay BD viva | `dist/contrato_costos/<versión>/` |
 
 Reglas que el sistema respeta:
 

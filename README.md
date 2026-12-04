@@ -308,25 +308,34 @@ python presupuestar.py "ruta/al/archivo.xlsx"
 
 Si pasas una carpeta, busca los `.xlsx` dentro y te deja elegir.
 
-### Cómo se buscan los precios (consumo por contrato)
+### Cómo se buscan los precios (modelo vivo)
 
-El presupuestador **consume el repo de costos por su superficie pública**, tal
-como define el contrato v1.2 del repo de costeos
-([`LEEME.md` del paquete publicado](https://github.com/pontem-dev/costeo) →
-*"El consumidor se ata al artefacto, no al interior del repo Costos. No leas
-Excel, carpetas fuente ni tablas internas"*).
+El presupuestador **consume la BD canónica de Costeo directamente**, en modo
+**read-only**. Una sola fuente de verdad:
 
-| Superficie | Para qué la usa el presupuestador | Dónde |
-|---|---|---|
-| `catalogo_costos.json` | clave → precio unitario (nivel 1) | `costos_unitarios/catalogo_costos.json` o el paquete publicado `dist/contrato_costos/<versión>/` |
-| `buscador_costos.py` | búsqueda de candidatos (nivel 3) | raíz del repo de costos |
-| `costos_canonico.db` (read-only) | APU, rendimientos, costo horario, origen del precio | `dist/contrato_costos/<versión>/costos_canonico.db` |
-| `v_concepto_pu` | **el PU que manda** y su origen | vista pública |
-| `v_apu_resumen` / `v_apu_linea_costo` | desglose del APU valuado (cantidad o rendimiento) | vistas públicas |
+```
+C:\Pontem_dev\costeo\costos_canonico.db
+```
+
+- **Sin copias, sin versiones, sin snapshots.** Cuando Costeo actualiza la BD,
+  el consumidor ve el cambio al instante (en la siguiente lectura).
+- La ruta se toma de `PONTEM_COSTOS_DB` (variable de entorno **de usuario**, para
+  que la hereden todos los repos) o, si no está definida, de
+  `<repo de costeo>/costos_canonico.db`.
+- El catálogo y los APUs salen de **esa misma BD**, por las **vistas públicas**;
+  nunca tablas internas y nunca los Excel de `PU2026/`.
+- El paquete publicado (`dist/contrato_costos/<versión>/`) queda **solo como
+  respaldo** si no hay BD viva (o si se fuerza con `PONTEM_COSTOS_JSON`).
+
+| Superficie | Para qué la usa el presupuestador |
+|---|---|
+| `v_concepto_publicado` | catálogo de conceptos (clave, descripción, unidad, PU) |
+| `v_concepto_pu` | **el PU que manda** y su origen |
+| `v_apu_resumen` / `v_apu_linea_costo` | desglose del APU valuado (cantidad o rendimiento) |
 
 Reglas que respeta el código:
 
-- La BD canónica se abre **read-only** (`?mode=ro`) y solo se consultan **vistas
+- La BD se abre **read-only** (`?mode=ro`) y solo se consultan **vistas
   públicas**; nunca tablas internas.
 - **No** se leen los Excel de `PU2026/` ni las tablas planas de `costos.db`.
 - Se respeta la **prioridad del PU del modelo canónico**:
@@ -336,6 +345,11 @@ Reglas que respeta el código:
   el índice de matrices (fuente *no contractual*): la hoja Revisión lo marca
   como `matrices` y el PU sigue siendo el oficial. Se desactiva con
   `PONTEM_COSTOS_SIN_MATRICES=1`.
+- El catálogo se carga **una vez por sesión** (~1.5 s) porque
+  `v_concepto_publicado` materializa varias vistas y cuesta ~3.4 s por consulta;
+  la búsqueda posterior se hace en memoria con las descripciones ya
+  normalizadas (~15 ms). Las claves que no estaban al cargar se consultan a la
+  API oficial (`pontem_costos.consultas_sql`, read-only).
 
 > **El índice de matrices (`cache/apu_index.json`) es local y no se versiona.**
 > Es un artefacto derivado de `G:\Mi unidad\Costos\PU2026\` (12 MB), así que
@@ -353,26 +367,24 @@ Variables de entorno:
 
 | Variable | Para qué |
 |---|---|
-| `PONTEM_COSTOS_DB` | ruta exacta de la BD canónica (snapshot o BD viva) |
-| `PONTEM_COSTOS_JSON` | ruta exacta del catálogo JSON |
+| `PONTEM_COSTOS_DB` | ruta exacta de la BD canónica **viva** (modelo vigente) |
+| `PONTEM_COSTOS_JSON` | ruta exacta de un catálogo JSON (modo legacy, explícito) |
 | `PONTEM_COSTOS_SIN_MATRICES` | `1` desactiva el fallback de matrices |
 
 **Cómo se busca y decide cada concepto:**
 
-1. **Descubre el repo entre carpetas hermanas** automáticamente, priorizando el
-   que tiene `buscador_costos.py` y el catálogo. Excluye la propia carpeta.
-2. **Nivel 3 — buscador oficial:** si existe `buscador_costos.py`, lo importa y
-   usa su función `buscar()` como fuente de candidatos. Si no, cae a
-   **Nivel 1** (lectura directa del JSON). La app muestra qué nivel usó.
-3. Cada concepto de entrada se **re-rankea** con: normalización, stopwords,
+1. **Descubre el repo de costeo** entre carpetas hermanas y usa su BD viva.
+   Excluye la propia carpeta. La app muestra la fuente en la barra lateral
+   (`Catálogo vivo (BD canónica) · 6,693 APUs · 20,396 conceptos`).
+2. Cada concepto de entrada se **re-rankea** con: normalización, stopwords,
    filtro/penalización por unidad y cobertura ponderada por rareza (IDF).
-4. Resultado por concepto (regla **fija**, B-23):
+3. Resultado por concepto (regla **fija**, B-23):
    - **confirmado** — score **≥ 75**. Precio tomado del catálogo.
    - **dudoso** — score entre **35 y 75**. Precio del catálogo pero **revisar**; se prefiere el mejor ≥ 65 antes de bajar más.
    - **sin_match** — score **< 35**. Se muestra en el presupuesto con **PU $0 y fila roja** para completarlo.
    - No hay umbral configurable: no se expone en la app, `config.yaml` ni la CLI.
-5. Las líneas dudosas con un precio anómalo (>12× la mediana de su unidad) se dejan en **$0** para no inflar el total.
-6. **Nada se pierde:** el `Presupuesto` incluye todos los conceptos. Las filas rojas son las que debes completar en la hoja `Revisión`.
+4. Las líneas dudosas con un precio anómalo (>12× la mediana de su unidad) se dejan en **$0** para no inflar el total.
+5. **Nada se pierde:** el `Presupuesto` incluye todos los conceptos. Las filas rojas son las que debes completar en la hoja `Revisión`.
 
 > Puedes forzar un repo específico pasando su ruta como `repo_path` (app web) o editando la ruta en la CLI.
 

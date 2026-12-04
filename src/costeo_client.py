@@ -4,20 +4,35 @@ costeo_client.py
 Cliente que consume el sistema de costos PONTEM **según el contrato** documentado
 en docs/consumo-costos.md.
 
-- Descubre el repo de costos entre carpetas hermanas (o ancestros), buscando:
-    <repo>/buscador_costos.py   (Nivel 3 — buscador portátil)
-    <repo>/costos_unitarios/catalogo_costos.json   (Nivel 1/3 — índice)
-- Si existe `buscador_costos.py`, lo importa y usa su API oficial `buscar()`
-  (Nivel 3). Si no, cae a lectura directa del JSON (Nivel 1).
-- Expone `buscar(texto, limite)` y `por_clave(clave)`.
+MODELO VIVO (el vigente desde 2026-12-03)
+-----------------------------------------
+Una sola fuente de verdad: la BD canónica de Costeo.
+
+    C:\\Pontem_dev\\costeo\\costos_canonico.db
+
+- `PONTEM_COSTOS_DB` (variable de entorno, se define a nivel de usuario para que
+  la hereden todos los repos) apunta a esa ruta. Si no está definida, se usa
+  `<repo de costeo>/costos_canonico.db`.
+- El catálogo y los APUs salen de **esa misma BD**, en modo **read-only**
+  (`?mode=ro`), por las vistas públicas `v_concepto_publicado`,
+  `v_concepto_pu`, `v_apu_resumen` y `v_apu_linea_costo`.
+- Cuando el repo de Costeo es importable, se usa su API oficial
+  `pontem_costos.consultas_sql` (read-only) para las búsquedas.
+- **No hay copias, ni versiones, ni snapshots**: cuando Costeo actualiza, el
+  consumidor ve el cambio al instante (en la siguiente sesión de lectura).
+
+MODO JSON (legacy, solo si se pide explícitamente)
+--------------------------------------------------
+- `PONTEM_COSTOS_JSON` con una ruta exacta: se lee ese JSON (Nivel 1).
+- Sin las dos variables: se busca el paquete publicado
+  `dist/contrato_costos/<versión>/catalogo_costos.json` (o el JSON de trabajo)
+  — es el mecanismo viejo, se conserva solo como respaldo.
 
 Uso:
     from src.costeo_client import ClienteCosteo
 
     cliente = ClienteCosteo()          # descubre el repo solo
     resultados = cliente.buscar("muro de block", limite=10)
-
-    # Nivel 1 (sin buscador): misma API, lectura directa del JSON
 """
 
 from __future__ import annotations
@@ -26,6 +41,7 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3
 import sys
 import unicodedata
 from pathlib import Path
@@ -153,6 +169,109 @@ def _snapshot_contrato(repo: Path) -> Optional[Path]:
     return versiones[0][1]
 
 
+# ---------------------------------------------------------------------------
+# MODELO VIVO: la BD canónica de Costeo es la fuente de verdad
+# ---------------------------------------------------------------------------
+
+# Columnas del catálogo publicado (misma vista que usa el propio exportador
+# de Costeo: `costos_unitarios/herramientas/exportar_catalogo_json.py`).
+COLS_CATALOGO = (
+    "concepto_id", "paquete", "nivel_1", "nivel_2", "nivel_3", "nivel_4",
+    "clave", "descripcion", "unidad", "precio_unitario", "aplicacion",
+    "procedencia", "origen_precio", "apu_id", "region",
+)
+
+
+def ruta_bd_canonica(repo: Optional[Path] = None) -> Optional[Path]:
+    """Ruta de la BD canónica viva: variable de entorno -> repo de Costeo.
+
+    - `PONTEM_COSTOS_DB` tiene prioridad (se define a nivel de usuario para que
+      la hereden todos los repos sin tocar código).
+    - Sin ella: `<repo de costeo>/costos_canonico.db`.
+    """
+    env = os.environ.get("PONTEM_COSTOS_DB")
+    if env and Path(env).is_file():
+        return Path(env).expanduser().resolve()
+    if repo:
+        viva = Path(repo) / "costos_canonico.db"
+        if viva.is_file():
+            return viva.resolve()
+    return None
+
+
+def _importar_api_costeo(repo: Optional[Path]):
+    """Importa `pontem_costos.consultas_sql` del repo de Costeo (read-only).
+
+    Devuelve el módulo o None. Si Costeo no está importable, el consumidor
+    sigue funcionando con SQL directo sobre las vistas públicas.
+    """
+    if repo is None:
+        return None
+    raiz = str(Path(repo).resolve())
+    if raiz not in sys.path:
+        sys.path.insert(0, raiz)
+    try:
+        from pontem_costos import consultas_sql  # type: ignore
+        return consultas_sql
+    except Exception:
+        return None
+
+
+def info_fuente_costos(repo: Optional[str | Path] = None) -> dict:
+    """Describe la fuente de costos resuelta (para la UI y los diagnostics).
+
+    Devuelve: {"modo": "bd"|"json", "ruta", "conceptos", "apus", "version",
+    "fecha_generado", "moneda"} o {} si no hay nada.
+    """
+    repo_path = Path(repo).resolve() if repo else descubrir_repo_costeo()
+    info: dict = {}
+
+    # 1) BD viva (modelo vigente)
+    db = ruta_bd_canonica(repo_path)
+    if db:
+        info = {"modo": "bd", "ruta": str(db)}
+        try:
+            conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            info["conceptos"] = conn.execute(
+                "SELECT COUNT(*) FROM v_concepto_publicado").fetchone()[0]
+            try:
+                info["apus"] = conn.execute(
+                    "SELECT COUNT(*) FROM v_apu_resumen").fetchone()[0]
+            except Exception:
+                info["apus"] = None
+            try:
+                meta = dict(conn.execute(
+                    "SELECT clave, valor FROM esquema_meta").fetchall())
+                info.update({k: meta.get(k) for k in
+                             ("version_esquema", "fecha_esquema", "moneda", "region")})
+                info["version"] = meta.get("version_esquema")
+                info["fecha_generado"] = meta.get("fecha_esquema")
+            except Exception:
+                pass
+            conn.close()
+        except Exception as e:
+            info["error"] = str(e)
+        return info
+
+    # 2) JSON (legacy)
+    indice = ruta_indice(repo_path) if repo_path else None
+    if indice and Path(indice).exists():
+        info = {"modo": "json", "ruta": str(indice),
+                "version": Path(indice).parent.name}
+        manifest = Path(indice).parent / "manifest.json"
+        if manifest.exists():
+            try:
+                contrato = json.loads(
+                    manifest.read_text(encoding="utf-8")).get("contrato", {})
+                info.update({k: contrato.get(k) for k in
+                             ("version", "fecha_generado", "conceptos", "apus", "moneda")})
+            except Exception:
+                pass
+        return info
+    return {}
+
+
 def ruta_indice(repo: Path) -> Optional[Path]:
     """Devuelve la ruta al catalogo_costos.json que se debe consumir.
 
@@ -189,10 +308,15 @@ class ClienteCosteo:
     def __init__(self, repo: Optional[str | Path] = None):
         self.repo: Optional[Path] = None
         self.indice_path: Optional[Path] = None
+        self.db_path: Optional[Path] = None    # BD canónica viva (modelo vivo)
+        self.modo = "json"                     # "bd" | "json"
         self.buscador = None            # módulo buscador_costos (Nivel 3)
+        self._api = None                # módulo pontem_costos.consultas_sql
         self._conceptos: Optional[list] = None
         self._por_clave: dict[str, dict] = {}
-        self.nivel = None               # 2/3 = buscador oficial, 1 = JSON directo
+        self._norm_desc: list[str] = []   # descripciones ya normalizadas
+        self._norm_uni: list[str] = []    # unidades ya normalizadas
+        self.nivel = None               # 4 = BD viva, 2/3 = buscador, 1 = JSON
         self._descubrir(repo)
 
     # -- descubrimiento -------------------------------------------------
@@ -201,6 +325,32 @@ class ClienteCosteo:
         if self.repo is None:
             return
 
+        # API oficial de Costeo (read-only) — se intenta siempre.
+        self._api = _importar_api_costeo(self.repo)
+
+        # (1) JSON explícito: manda si el usuario lo pidió a mano.
+        json_env = os.environ.get("PONTEM_COSTOS_JSON")
+        if json_env and Path(json_env).exists():
+            self.indice_path = Path(json_env)
+            self.modo = "json"
+            self.nivel = 1
+            self._cargar_json()
+            if self._conceptos:
+                return
+
+        # (2) BD canónica viva: UNA fuente de verdad (modelo vigente).
+        db = ruta_bd_canonica(self.repo)
+        if db is not None:
+            self.db_path = db
+            self.modo = "bd"
+            self._cargar_desde_bd()
+            if self._conceptos:
+                self.nivel = 4
+                return
+            # Sin catálogo en la BD: se degrada al JSON (si lo hay).
+            self.modo = "json"
+
+        # (3) JSON: paquete publicado o JSON de trabajo (legacy).
         self.indice_path = ruta_indice(self.repo)
 
         # Nivel 3: intentar importar el buscador oficial
@@ -223,9 +373,52 @@ class ClienteCosteo:
             self.nivel = 1
             self._cargar_json()
 
+    # -- carga desde la BD viva (read-only) -----------------------------
+    def _cargar_desde_bd(self):
+        """Lee el catálogo publicado de la BD canónica (vista pública).
+
+        Es la misma vista que usa el exportador de Costeo
+        (`costos_unitarios/herramientas/exportar_catalogo_json.py`): una sola
+        verdad, sin copias ni snapshots.
+
+        Se carga **una vez por sesión** (≈3 s) porque `v_concepto_publicado`
+        materializa varias vistas y cuesta ~3.4 s por consulta: buscar contra
+        la vista en cada concepto sería inviable. La búsqueda posterior se hace
+        en memoria con las descripciones ya normalizadas.
+        """
+        if self._conceptos is not None:
+            return
+        if not self.db_path or not Path(self.db_path).is_file():
+            return
+        try:
+            conn = sqlite3.connect(self.db_path.as_uri() + "?mode=ro", uri=True)
+            conn.row_factory = sqlite3.Row
+            cols = ", ".join(COLS_CATALOGO)
+            rows = conn.execute(
+                f"SELECT {cols} FROM v_concepto_publicado").fetchall()
+            conn.close()
+        except Exception:
+            return
+        conceptos = []
+        for r in rows:
+            d = dict(r)
+            conceptos.append(d)
+            k = d.get("clave")
+            if k:
+                self._por_clave[k] = d
+        self._conceptos = conceptos
+        self._preparar_indice_memoria()
+
+    def _preparar_indice_memoria(self):
+        """Normaliza descripción/unidad una sola vez (evita 20k `_norm` por búsqueda)."""
+        self._norm_desc = [_norm(c.get("descripcion")) for c in (self._conceptos or [])]
+        self._norm_uni = [_norm(c.get("unidad")) for c in (self._conceptos or [])]
+
     # -- carga JSON (Nivel 1) ------------------------------------------
     def _cargar_json(self):
         if self._conceptos is not None:
+            return
+        if not self.indice_path or not self.indice_path.exists():
             return
         data = json.loads(self.indice_path.read_text(encoding="utf-8"))
         self._conceptos = data.get("conceptos", [])
@@ -233,6 +426,7 @@ class ClienteCosteo:
             k = c.get("clave")
             if k:
                 self._por_clave[k] = c
+        self._preparar_indice_memoria()
 
     # -- estado ---------------------------------------------------------
     @property
@@ -242,11 +436,20 @@ class ClienteCosteo:
         )
 
     def descripcion_contrato(self) -> str:
+        if self.modo == "bd" and self.db_path:
+            n = len(self._conceptos or [])
+            return (f"BD canónica viva (read-only) — {self.db_path} · "
+                    f"{n:,} conceptos publicados")
         if self.nivel == 3:
             return f"Nivel 3 — buscador oficial (buscador_costos.py) en {self.repo}"
         if self.nivel == 1:
             return f"Nivel 1 — lectura directa del JSON en {self.indice_path}"
         return "No disponible"
+
+    @property
+    def es_bd_viva(self) -> bool:
+        """True si el catálogo viene de la BD canónica (modelo vivo)."""
+        return self.modo == "bd" and self.db_path is not None
 
     @property
     def es_paquete_publicado(self) -> bool:
@@ -261,7 +464,16 @@ class ClienteCosteo:
     # -- búsqueda -------------------------------------------------------
     def buscar(self, texto: str, limite: int = 20,
                unidad: Optional[str] = None) -> list[dict]:
-        """Busca conceptos por texto. Usa el contrato oficial si está disponible."""
+        """Busca conceptos por texto.
+
+        En modo BD se usa el **índice en memoria** (el catálogo ya está cargado):
+        `v_concepto_publicado` materializa varias vistas y cuesta ~3.4 s por
+        consulta, así que golpearla por cada concepto sería inviable. La
+        búsqueda en memoria usa descripciones ya normalizadas (≈20 ms).
+
+        En modo JSON se conservan los caminos de siempre (buscador oficial /
+        barrido en memoria).
+        """
         if self.buscador is not None:
             try:
                 return self.buscador.buscar(
@@ -274,20 +486,23 @@ class ClienteCosteo:
             except Exception:
                 pass  # cae al fallback
 
-        # Fallback Nivel 1: búsqueda por fracción de tokens
-        self._cargar_json()
+        # Barrido en memoria (Nivel 1 y modo BD)
+        if self.modo == "bd":
+            self._cargar_desde_bd()
+        else:
+            self._cargar_json()
         if not self._conceptos:
             return []
         q = _norm(texto)
         tokens = q.split()
         q_uni = _norm(unidad) if unidad else None
         salida = []
-        for c in self._conceptos:
-            if q_uni and q_uni != _norm(c.get("unidad")):
+        norm_desc = getattr(self, "_norm_desc", None)
+        norm_uni = getattr(self, "_norm_uni", None)
+        for i, c in enumerate(self._conceptos):
+            if q_uni and (norm_uni[i] if norm_uni else _norm(c.get("unidad"))) != q_uni:
                 continue
-            desc = _norm(c.get("descripcion"))
-            if not tokens or not all(True for _ in [0]):
-                score = 1.0
+            desc = norm_desc[i] if norm_desc else _norm(c.get("descripcion"))
             hay = sum(1 for t in tokens if t in desc)
             if tokens and hay == 0:
                 continue
@@ -306,7 +521,11 @@ class ClienteCosteo:
         return res
 
     def por_clave(self, clave: str) -> Optional[dict]:
-        """Devuelve el concepto con esa clave exacta (o None)."""
+        """Devuelve el concepto con esa clave exacta (o None).
+
+        Primero el índice en memoria; si la clave no estaba cuando se cargó el
+        catálogo, se consulta la API oficial de Costeo (read-only).
+        """
         if self.buscador is not None:
             try:
                 return self.buscador.buscar_por_clave(
@@ -316,12 +535,29 @@ class ClienteCosteo:
                 return self.buscador.buscar_por_clave(clave)
             except Exception:
                 pass
-        self._cargar_json()
-        return self._por_clave.get(clave)
+        if self.modo == "bd":
+            self._cargar_desde_bd()
+        else:
+            self._cargar_json()
+        c = self._por_clave.get(clave)
+        if c is not None:
+            return c
+        # Clave posterior a la carga del índice: preguntar a la API de Costeo.
+        if self.modo == "bd" and self._api is not None and self.db_path:
+            try:
+                d = self._api.obtener_concepto(clave, ruta_db=str(self.db_path))
+                if d and d.get("concepto"):
+                    return dict(d["concepto"])
+            except Exception:
+                pass
+        return None
 
     def todos(self) -> list[dict]:
         """Todos los conceptos (para indexar)."""
-        self._cargar_json()
+        if self.modo == "bd":
+            self._cargar_desde_bd()
+        else:
+            self._cargar_json()
         return self._conceptos or []
 
 

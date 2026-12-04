@@ -41,19 +41,15 @@ def detectar_repo_pontem() -> Path:
 
 
 def info_snapshot_costos(repo: Path | str | None) -> dict | None:
-    """Resuelve EN VIVO el snapshot publicado más reciente del repo de costos."""
+    """Resuelve EN VIVO la fuente de costos (modelo vivo: la BD canónica).
+
+    Devuelve {"modo": "bd"|"json", "ruta", "conceptos", "apus", "version",
+    "fecha_generado", "moneda"} o None si no hay nada.
+    """
     try:
-        from src.costeo_client import ruta_indice
-        indice = ruta_indice(Path(repo).resolve()) if repo else None
-        if not indice or not Path(indice).exists():
-            return None
-        info = {"indice": str(indice), "version": Path(indice).parent.name}
-        manifest = Path(indice).parent / "manifest.json"
-        if manifest.exists():
-            contrato = json.loads(manifest.read_text(encoding="utf-8")).get("contrato", {})
-            info.update({k: contrato.get(k) for k in
-                         ("version", "fecha_generado", "conceptos", "apus", "moneda")})
-        return info
+        from src.costeo_client import info_fuente_costos
+        info = info_fuente_costos(repo)
+        return info or None
     except Exception:
         return None
 
@@ -289,23 +285,36 @@ with st.sidebar:
     repo_path = st.text_input(
         "Ruta del repo PONTEM",
         value=str(REPO_PONTEM_DEFAULT),
-        help="Carpeta del repo de costos. Se consume el snapshot publicado más "
-             "reciente (dist/contrato_costos/<versión>/), nunca el interior del repo."
+        help=("Carpeta del repo de costos. Se consume su BD canónica "
+              "costos_canonico.db en modo read-only (modelo vivo): sin copias, "
+              "sin snapshots. Si PONTEM_COSTOS_DB está definida, esa ruta "
+              "manda."),
     )
 
     _snap = info_snapshot_costos(repo_path)
     if _snap:
-        st.success(
-            f"**Catálogo v{_snap.get('version', '?')}**"
-            + (f" ({_snap.get('fecha_generado')})" if _snap.get('fecha_generado') else "")
-        )
-        st.caption(
-            f"{_snap.get('apus', '?')} APUs · {_snap.get('conceptos', '?')} conceptos · "
-            f"{_snap.get('moneda', 'MXN')}\n\n`{_snap['indice']}`"
-        )
+        if _snap.get("modo") == "bd":
+            st.success(
+                "**Catálogo vivo (BD canónica)**"
+                + (f" · esquema v{_snap.get('version')}" if _snap.get('version') else "")
+                + (f" ({_snap.get('fecha_generado')})" if _snap.get('fecha_generado') else "")
+            )
+            st.caption(
+                f"{_snap.get('apus', '?')} APUs · {_snap.get('conceptos', '?')} conceptos · "
+                f"{_snap.get('moneda', 'MXN')} · read-only\n\n`{_snap.get('ruta', '')}`"
+            )
+        else:
+            st.success(
+                f"**Catálogo v{_snap.get('version', '?')}** (JSON)"
+                + (f" ({_snap.get('fecha_generado')})" if _snap.get('fecha_generado') else "")
+            )
+            st.caption(
+                f"{_snap.get('apus', '?')} APUs · {_snap.get('conceptos', '?')} conceptos · "
+                f"{_snap.get('moneda', 'MXN')}\n\n`{_snap.get('ruta', '')}`"
+            )
     else:
-        st.error("Sin catálogo publicado: falta dist/contrato_costos/<versión>/ "
-                 "en la ruta indicada.")
+        st.error("Sin fuente de costos: falta la BD canónica "
+                 "costos_canonico.db (o define PONTEM_COSTOS_DB) en la ruta indicada.")
 
     cotizar_apu = st.checkbox(
         "PU con fórmulas vivas (editar Insumos mueve el total)",
@@ -398,8 +407,9 @@ if st.session_state["fase"] != "workbench":
 
                     st.write("Ubicando repo de costos PONTEM...")
                     cost_client = ClienteCosteo(repo_path) if repo_path else ClienteCosteo()
-                    if not cost_client.disponible or cost_client.indice_path is None:
-                        st.error(f"No se encontró el catálogo de costos en `{repo_path}`")
+                    if not cost_client.disponible:
+                        st.error(f"No se encontró la fuente de costos (BD canónica "
+                                 f"costos_canonico.db o catálogo) en `{repo_path}`")
                         st.stop()
                     st.write(f"✓ {cost_client.descripcion_contrato()}")
 

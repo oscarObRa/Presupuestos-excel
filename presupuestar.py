@@ -282,8 +282,9 @@ def main(
         ruta_repo = typer.prompt("  Ruta de la carpeta que contiene catalogo_costos.json")
         cost_client = ClienteCosteo(ruta_repo)
 
-    if not cost_client.disponible or cost_client.indice_path is None:
-        error("No se encontro el catalogo de costos. Verifica la ruta del repo.")
+    if not cost_client.disponible:
+        error("No se encontro la fuente de costos (BD canonica costos_canonico.db "
+              "o catalogo). Verifica la ruta del repo.")
         raise typer.Exit(code=1)
 
     console.print(f"  [dim]Repo: {cost_client.repo}[/]")
