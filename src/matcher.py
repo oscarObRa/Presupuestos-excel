@@ -26,6 +26,12 @@ from typing import Optional, List, Dict
 from rapidfuzz import fuzz, process
 
 from src.costeo_client import ClienteCosteo
+from src.especificacion import (
+    comparar_dimensiones,
+    describir as describir_dimensiones,
+    extraer_dimensiones,
+    limpiar_dimensiones,
+)
 
 
 # =============================================================================
@@ -135,6 +141,12 @@ class Matcher:
         self._aliases = dict(aliases or {})
         self._locales = dict(locales or {})
 
+        # Dimensiones: se comparan como NÚMEROS (con equivalencias de unidad),
+        # no como texto. Se excluyen del score de palabras para que `1.80` no
+        # contamine con `1 80`.
+        self._tdims: list[list] = []
+        self._tsin: list[str] = []
+
         # Pre-cargar todos los conceptos del catálogo para scoring IDF
         self._conceptos = cliente.todos()
         self._tstr: list[str] = []
@@ -149,7 +161,11 @@ class Matcher:
         self._clave_a_idx: dict[str, list[int]] = defaultdict(list)
 
         for i, c in enumerate(self._conceptos):
-            tk = tokens(c.get("descripcion"))
+            desc_c = c.get("descripcion")
+            sin_dim = limpiar_dimensiones(desc_c)
+            self._tdims.append(extraer_dimensiones(desc_c))
+            self._tsin.append(normalizar(sin_dim))
+            tk = tokens(sin_dim)
             tset = set(tk)
             tstr = " ".join(sorted(tset))
             uni = normalizar_unidad(c.get("unidad"))
@@ -157,7 +173,7 @@ class Matcher:
             self._tset.append(tset)
             self._unidad.append(uni)
             self._por_unidad[uni].append(i)
-            dn = normalizar(c.get("descripcion"))
+            dn = normalizar(desc_c)
             if dn:
                 self._por_desc[dn].append(c)
             clave = c.get("clave")
@@ -196,8 +212,13 @@ class Matcher:
         }
 
         desc_norm = normalizar(desc_entrada)
+        # Para PUNTUAR se excluyen las dimensiones: se comparan como números
+        # (con equivalencias m/cm/mm/pulg), no como texto (`1.80` no es `1 80`).
+        desc_sin_dim = limpiar_dimensiones(desc_entrada)
+        desc_norm_scoring = normalizar(desc_sin_dim)
+        dims_entrada = extraer_dimensiones(desc_entrada)
         q_uni = normalizar_unidad(unidad_entrada)
-        q_tokens = tokens(desc_entrada)
+        q_tokens = tokens(desc_sin_dim)
         q_set = set(q_tokens)
         q_str = " ".join(sorted(q_set))
 
@@ -305,7 +326,7 @@ class Matcher:
                     "estado": "sin_match", "pu_sugerido": 0, "candidatos": [],
                     "aviso": aviso}
 
-        q_str = " ".join(sorted(set(tokens(desc_entrada))))
+        q_str = " ".join(sorted(set(tokens(desc_sin_dim))))
         resultados_fuzzy = process.extract(
             q_str, self._tstr, scorer=fuzz.token_set_ratio, limit=10
         )
@@ -350,10 +371,10 @@ class Matcher:
             # una entrada de 30 tokens) y dispara confirmados absurdos.
             # Se toma min(token_set, token_sort + 12): tolera orden distinto y
             # detalle extra en la entrada, pero castiga el desbalance real.
-            cand_norm = normalizar(c.get("descripcion"))
+            cand_norm = self._tsin[idx]
             sc = min(
-                fuzz.token_set_ratio(cand_norm, desc_norm),
-                fuzz.token_sort_ratio(cand_norm, desc_norm) + 12,
+                fuzz.token_set_ratio(cand_norm, desc_norm_scoring),
+                fuzz.token_sort_ratio(cand_norm, desc_norm_scoring) + 12,
             )
             comb = 0.6 * sc + 0.4 * cov * 100
 
@@ -364,7 +385,17 @@ class Matcher:
 
             bonus = 8 if any(self._idf.get(t, 0) >= self._idf_mediana for t in q_set & tset) else 0
             comb = min(100, comb + bonus)
-            candidatos.append((comb, sc, idx))
+
+            # Dimensiones: numéricas, con equivalencias de unidad.
+            #   iguales   -> bonus (misma medida aunque cambie el formato)
+            #   distintas -> nunca confirmado (es otro concepto)
+            veredicto = comparar_dimensiones(dims_entrada, self._tdims[idx])
+            if veredicto == "distintas":
+                comb = min(comb, self.umbral - 1)
+            elif veredicto == "iguales":
+                comb = min(100, comb + 10)
+
+            candidatos.append((comb, sc, idx, veredicto))
 
         if not candidatos:
             return {**base, "clave_sugerida": "", "descripcion_sugerida": "",
@@ -372,7 +403,7 @@ class Matcher:
                     "pu_sugerido": 0, "candidatos": [], "aviso": aviso}
 
         candidatos.sort(reverse=True, key=lambda x: x[0])
-        mejor_score, _, idx_best = candidatos[0]
+        mejor_score, _, idx_best, ver_best = candidatos[0]
         best = self._conceptos[idx_best]
 
         if mejor_score >= self.umbral:
@@ -382,9 +413,14 @@ class Matcher:
         else:
             estado = "sin_match"
 
+        if ver_best == "distintas":
+            aviso = (f"{aviso} Las dimensiones no coinciden: entrada "
+                     f"{describir_dimensiones(dims_entrada)} vs candidato "
+                     f"{describir_dimensiones(self._tdims[idx_best])}.").strip()
+
         # Candidatos top-5 para revisión
         top_candidatos = []
-        for comb, sc, idx in candidatos[:5]:
+        for comb, sc, idx, ver in candidatos[:5]:
             c = self._conceptos[idx]
             top_candidatos.append({
                 "clave": c.get("clave", ""),
@@ -392,6 +428,7 @@ class Matcher:
                 "unidad": c.get("unidad", ""),
                 "precio_unitario": c.get("precio_unitario", 0),
                 "score": round(comb, 1),
+                "dimensiones": ver,
             })
 
         return {
@@ -402,6 +439,7 @@ class Matcher:
             "score": round(mejor_score, 1),
             "metodo": "oficial" if idx_best in candidatos_oficiales else "fuzzy",
             "estado": estado,
+            "dimensiones": ver_best,
             "pu_sugerido": best.get("precio_unitario", 0),
             "candidatos": top_candidatos,
             "aviso": aviso,
@@ -438,11 +476,12 @@ class Matcher:
         Los candidatos se ordenan primero los de la misma unidad (la IA
         respeta la unidad, así que verlos separados ayuda a decidir).
         """
-        q_tokens = set(tokens(texto))
+        q_tokens = set(tokens(limpiar_dimensiones(texto)))
         if not q_tokens:
             return []
         q_str = " ".join(sorted(q_tokens))
-        desc_norm = normalizar(texto)
+        desc_norm = normalizar(limpiar_dimensiones(texto))
+        dims_texto = extraer_dimensiones(texto)
         q_uni = normalizar_unidad(unidad)
 
         # 1) Fuzzy sobre TODOS los conceptos (sin corte por unidad ni umbral)
@@ -465,18 +504,24 @@ class Matcher:
             tset = self._tset[idx]
             hay = sum(1 for t in q_tokens
                       if t in tset or any(x.startswith(t) for x in tset))
-            cand_norm = normalizar(c.get("descripcion"))
+            cand_norm = self._tsin[idx]
             sc = min(
                 fuzz.token_set_ratio(cand_norm, desc_norm),
                 fuzz.token_sort_ratio(cand_norm, desc_norm) + 12,
             )
             cov = hay / len(q_tokens)
             comb = 0.6 * sc + 0.4 * cov * 100
-            evaluados.append((comb, self._unidad[idx] == q_uni, idx))
+            ver = comparar_dimensiones(dims_texto, self._tdims[idx])
+            if ver == "distintas":
+                comb = min(comb, self.umbral - 1)
+            elif ver == "iguales":
+                comb = min(100, comb + 10)
+            evaluados.append((comb, self._unidad[idx] == q_uni, idx, ver))
         evaluados.sort(key=lambda x: (x[1], x[0]), reverse=True)
-        return [self._candidato_dict(idx, comb) for comb, _, idx in evaluados[:n]]
+        return [self._candidato_dict(idx, comb, ver)
+                for comb, _, idx, ver in evaluados[:n]]
 
-    def _candidato_dict(self, idx: int, score: float) -> dict:
+    def _candidato_dict(self, idx: int, score: float, dimensiones: str = "") -> dict:
         """Dict de candidato en el mismo formato que los de _emparejar_uno."""
         c = self._conceptos[idx]
         return {
@@ -485,6 +530,7 @@ class Matcher:
             "unidad": c.get("unidad", ""),
             "precio_unitario": c.get("precio_unitario", 0),
             "score": round(score, 1),
+            "dimensiones": dimensiones,
         }
 
     def _concepto_exacto(self, desc_norm: str, unidad_norm: str) -> Optional[dict]:

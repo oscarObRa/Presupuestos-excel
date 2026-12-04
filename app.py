@@ -1013,10 +1013,17 @@ with tab_rev:
                                      format="%.0f"),
                                  "precio_unitario": st.column_config.NumberColumn(
                                      "PU", format="$%.2f"),
+                                 "dimensiones": st.column_config.TextColumn(
+                                     "Dimensiones",
+                                     help="iguales = la medida coincide "
+                                          "numéricamente (aunque cambie m/cm/mm); "
+                                          "distintas = es otra medida"),
                              })
                 etiquetas = {
                     c["clave"]: f"{c['clave']} · {c.get('score', 0):.0f} · "
                                 f"{str(c.get('descripcion', ''))[:60]}"
+                                + (" ⚠ dimensión distinta"
+                                   if c.get("dimensiones") == "distintas" else "")
                     for c in candidatos
                 }
                 cand_sel = st.radio(

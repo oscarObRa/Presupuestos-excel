@@ -69,6 +69,8 @@ la especificación funcional o aquí, no existe.
 | B-23 | **Regla fija de coincidencia: 75 / 65 / 35 y piso de IA 60** | `HECHO` | implementado 2026-12-03; slider de calibración eliminado; ver §3 |
 | B-24 | **Procedencia de los costos de referencia (¿vienen de costeo?)** | `HECHO (verificado)` | todo el precio sale de costeo; 3 excepciones documentadas; ver §3 |
 | B-25 | **Modelo vivo: la BD canónica es la única fuente (sin snapshots)** | `HECHO` | implementado 2026-12-04; `PONTEM_COSTOS_DB` de usuario; catálogo+APUs de la BD viva; ver §3 |
+| B-26 | **Dimensiones como números (equivalencias m/cm/mm/pulg), no como texto** | `HECHO` | implementado 2026-12-04; `src/especificacion.py`; dimensión distinta no confirma; ver §3 |
+| B-27 | **Nomenclatura de proyecto (`ZA.01`, `V-01`) como etiqueta, no como contenido** | `PENDIENTE` | diseño acordado 2026-12-04; falta implementar; ver §3 |
 
 ---
 
@@ -826,6 +828,69 @@ viva. El proceso de Streamlit se reinició: liberó el archivo bloqueado
 materializar por consulta; conviene una vista delgada (solo columnas del
 catálogo) o un índice/FTS que no arrastre las vistas de costos. Mientras tanto,
 el consumidor cachea en memoria.
+
+---
+
+### B-26 · Dimensiones como números, no como texto — `HECHO`
+
+**Problema.** El tokenizador parte `1.80` en `1` y `80`: las dimensiones
+contaminaban el score de palabras, y `1.80 x 1.80 x 0.20` no se reconocía como
+la misma medida que `180 x 180 x 20 cm` o `1800 x 1800 x 200 mm`.
+
+**Solución (`src/especificacion.py`):**
+
+- `extraer_dimensiones(texto)` reconoce grupos de 2–4 números separados por
+  `x`, `×` o `*`, con unidad opcional por componente; la unidad final aplica a
+  todo el grupo (`180x180x20 cm` = 180×180×20 cm).
+- Equivalencias a milímetros: `mm`, `cm`, `m`, `mts`, pulgadas (`"`, `pulg`) y
+  pies (`'`, `ft`).
+- `comparar_dimensiones()` devuelve `"iguales"`, `"distintas"` o `""` (no
+  comparable). Tolerancia: **0.2 %** (sin piso absoluto, para no confundir
+  1.80 m con 2.00 m). Si un lado no trae unidad, admite un factor de escala
+  consistente (1/10/100/1000) — cubre `1.8` vs `180` (m vs cm).
+- `limpiar_dimensiones()` quita los grupos numéricos del texto que se usa para
+  puntuar (conserva código, `f'c=250` y `No 5`).
+
+**Política en el `Matcher`:**
+
+- `dimensiones == "iguales"` → **+10** al score (misma medida aunque cambie el
+  formato).
+- `dimensiones == "distintas"` → **nunca confirma** (tope en 74) y se agrega un
+  aviso con la medida de la entrada y la del candidato.
+- El filtro duro por **unidad** se mantiene: una zapata `PZA` o `M` no toma el
+  precio de una entrada `M3` (ni al revés).
+
+**Verificado:** `1.80x1.80x0.20` == `180x180x20 cm` == `1800x1800x200 mm`;
+`12"` == `30.48 cm`; `1.80` ≠ `2.00`; `4"x8"` ≠ `10x20 cm`. En el matcher, una
+zapata de 2.00 no se confirma contra una de 1.80 aunque el texto sea casi
+idéntico. Suites completas en verde.
+
+---
+
+### B-27 · Nomenclatura de proyecto como etiqueta — `PENDIENTE`
+
+**Decisión de diseño (2026-12-04).** Códigos como `ZA.01`, `ZA-01`, `V01`,
+`V-01` son **nomenclatura del proyecto**: no identifican el concepto, la
+**especificación técnica** sí (tipo, dimensiones, refuerzo, resistencia).
+
+Reglas acordadas:
+
+1. **Clasificar tokens**: `código` · `medida` · `refuerzo` · `resistencia` ·
+   `palabra`. El código no entra en la cobertura.
+2. **Normalizar el formato**: `ZA.01` = `ZA-01` = `ZA 01` = `ZA01`.
+3. **Dos pasadas de score**: completo y sin códigos; se toma el mayor y se
+   registra el motivo (“coincide ignorando la nomenclatura”).
+4. **Desempate**: si hay varios conceptos con la misma spec y distinto código,
+   el código del input decide; si ninguno coincide, queda **preferente** (no
+   confirmado a ciegas).
+5. **Alias por especificación** (B-18): la llave del alias deja de ser el texto
+   completo y pasa a ser la spec sin código + unidad, para que `ZA.01` aprenda
+   y `ZA.08` (misma spec) caiga solo.
+
+Casos de prueba definidos: `ZA.01`/`ZA-01`/`ZA01`, `V-01`/`V01`, spec igual con
+código distinto y spec distinta con código igual.
+
+**Estado:** solo diseño; **no implementado**.
 
 ---
 

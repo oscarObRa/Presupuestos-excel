@@ -133,6 +133,74 @@ def test_politica_fija():
           f"el Matcher por defecto usa 75/35 (fue {m.umbral}/{m.piso})")
 
 
+def test_dimensiones_numericas():
+    print("\n8. Dimensiones: se comparan como números, no como texto")
+    from src.especificacion import (
+        comparar_dimensiones,
+        extraer_dimensiones,
+        limpiar_dimensiones,
+    )
+
+    def cmp(a, b):
+        return comparar_dimensiones(extraer_dimensiones(a), extraer_dimensiones(b))
+
+    check(cmp("1.80 x 1.80 x 0.20", "180x180x20 cm") == "iguales",
+          "1.80x1.80x0.20 == 180x180x20 cm (m vs cm)")
+    check(cmp("1800x1800x200 mm", "1.80 x 1.80 x 0.20 m") == "iguales",
+          "1800x1800x200 mm == 1.80x1.80x0.20 m (mm vs m)")
+    check(cmp('12" x 12"', "30.48 x 30.48 cm") == "iguales",
+          '12" == 30.48 cm (pulgadas)')
+    check(cmp("1.80x1.80x0.20", "2.00x2.00x0.20") == "distintas",
+          "1.80 != 2.00 (no se confunde por redondeo)")
+    check(cmp('4" x 8"', "10 x 20 cm") == "distintas", "4x8 pulg != 10x20 cm")
+    check(cmp("1.80x1.80x0.20", "0.20") == "", "una sola medida: no comparable")
+
+    sin = limpiar_dimensiones(
+        "zapata ZA.01 1.80 x 1.80 x 0.20, 6 varilla No 5, f'c=250 kg/cm2")
+    check("1.80" not in sin and "0.20" not in sin,
+          f"quita las dimensiones del texto: {sin}")
+    check("ZA.01" in sin and "250" in sin and "No 5" in sin,
+          f"conserva código, resistencia y refuerzo: {sin}")
+
+
+def test_dimensiones_en_matcher():
+    print("\n9. Matcher: una dimensión distinta no confirma")
+    conceptos = [
+        {"clave": "ZAP-01", "unidad": "M3",
+         "descripcion": "Zapata de concreto f'c=250 kg/cm2 de 1.80 x 1.80 x 0.20 m, "
+                        "armada con 6 varillas No. 5 en ambos sentidos",
+         "precio_unitario": 4500.0},
+        {"clave": "ZAP-02", "unidad": "M3",
+         "descripcion": "Zapata de concreto f'c=250 kg/cm2 de 2.00 x 2.00 x 0.20 m, "
+                        "armada con 6 varillas No. 5 en ambos sentidos",
+         "precio_unitario": 5600.0},
+    ]
+    m = matcher_de_prueba(ClienteFake(conceptos))
+
+    r = m.emparejar([{
+        "id": "Z1", "unidad": "M3", "cantidad": 1,
+        "concepto": ("Zapata ZA.08 de concreto f'c=250 kg/cm2 de 1.80 m x 1.80 m "
+                     "x 0.20 m, armada con 6 varillas No. 5 en ambos sentidos"),
+    }])[0]
+    check(r["clave_sugerida"] == "ZAP-01",
+          f"elige la zapata de 1.80 (fue {r['clave_sugerida']})")
+    check(r["dimensiones"] == "iguales",
+          f"marca dimensiones iguales (fue {r['dimensiones']})")
+    z2 = [c for c in r["candidatos"] if c["clave"] == "ZAP-02"]
+    check(bool(z2) and z2[0]["score"] < 75,
+          f"la de 2.00 no se confirma aunque el texto sea casi idéntico: {z2}")
+    check(bool(z2) and z2[0]["dimensiones"] == "distintas",
+          "la de 2.00 se marca con dimensiones distintas")
+
+    r2 = m.emparejar([{
+        "id": "Z2", "unidad": "M3", "cantidad": 1,
+        "concepto": ("Zapata de concreto f'c=250 kg/cm2 de 200 x 200 x 20 cm, "
+                     "armada con 6 varillas No. 5 en ambos sentidos"),
+    }])[0]
+    check(r2["clave_sugerida"] == "ZAP-02",
+          f"200x200x20 cm elige la de 2.00 (fue {r2['clave_sugerida']})")
+
+
 def main():
     print("=== PRUEBAS DE MATCHER ===")
     test_match_exacto_misma_unidad()
@@ -142,6 +210,8 @@ def main():
     test_normalizacion_unidades()
     test_stats_incluye_oficiales()
     test_politica_fija()
+    test_dimensiones_numericas()
+    test_dimensiones_en_matcher()
 
     print("\n" + "=" * 50)
     if FALLOS:
