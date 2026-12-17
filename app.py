@@ -339,7 +339,7 @@ with st.sidebar:
     st.caption(f"📁 Salida: `{carpeta_salida}`")
 
     st.divider()
-    if st.button("🆕 Nueva sesión", use_container_width=True,
+    if st.button("🆕 Nueva sesión", width="stretch",
                  help="Descarta el análisis y las correcciones actuales."):
         nueva_sesion()
 
@@ -381,7 +381,7 @@ if st.session_state["fase"] != "workbench":
         try:
             df_preview = pd.read_excel(archivo)
             st.write(f"**{len(df_preview)} filas encontradas**")
-            st.dataframe(df_preview, use_container_width=True, height=200)
+            st.dataframe(df_preview, width="stretch", height=200)
         except Exception as e:
             st.error(f"Error al leer el archivo: {e}")
 
@@ -389,7 +389,7 @@ if st.session_state["fase"] != "workbench":
     col_btn, col_space = st.columns([1, 3])
     with col_btn:
         analizar = st.button("🔎 Analizar y abrir workbench", type="primary",
-                             use_container_width=True)
+                             width="stretch")
 
     if analizar:
         if archivo is None:
@@ -596,12 +596,12 @@ with col_a:
     else:
         st.warning("⚠️ Hay cambios sin reflejar en la vista previa.")
 with col_b:
-    if st.button("👁️ Actualizar vista", type="primary", use_container_width=True,
+    if st.button("👁️ Actualizar vista", type="primary", width="stretch",
                  help="Regenera las hojas del libro con las correcciones actuales."):
         actualizar_vista()
         st.rerun()
 with col_c:
-    if st.button("🔄 Volver a comparar", use_container_width=True,
+    if st.button("🔄 Volver a comparar", width="stretch",
                  help="Vuelve a comparar los conceptos con la regla fija (75/65/35) (conserva correcciones)."):
         try:
             with st.spinner("Volviendo a comparar..."):
@@ -622,7 +622,7 @@ with col_c:
         except Exception as e:
             st.error(f"No se pudo volver a comparar: {e}")
 with col_d:
-    if st.button("🆕 Nueva sesión", use_container_width=True):
+    if st.button("🆕 Nueva sesión", width="stretch"):
         nueva_sesion()
 
 if not vista_path:
@@ -704,7 +704,7 @@ def dialogo_apu(tok: str):
     if apu:
         df_apu = tabla_desglose(apu, proyecto)
         df_edit = st.data_editor(
-            df_apu, use_container_width=True, height=320, num_rows="fixed",
+            df_apu, width="stretch", height=320, num_rows="fixed",
             key=f"dlg_apu_{tok}",
             disabled=["#", "Tipo", "Clave", "Descripción", "Unidad", "Importe",
                       "Origen"],
@@ -759,7 +759,7 @@ def dialogo_apu(tok: str):
 
     b1, b2 = st.columns(2)
     with b1:
-        if st.button("💾 Guardar", type="primary", use_container_width=True,
+        if st.button("💾 Guardar", type="primary", width="stretch",
                      key=f"dlg_guardar_{tok}"):
             _guardar_apu_correccion(tok, lineas_nuevas, usar_pu, pu_local)
             if (usar_pu and recordar_pu and clave_pu
@@ -775,7 +775,7 @@ def dialogo_apu(tok: str):
             st.toast("Cambios del APU guardados.")
             st.rerun()
     with b2:
-        if st.button("Cerrar", use_container_width=True, key=f"dlg_cerrar_{tok}"):
+        if st.button("Cerrar", width="stretch", key=f"dlg_cerrar_{tok}"):
             st.rerun()
 
     st.divider()
@@ -894,7 +894,7 @@ with tab_rev:
 
     df_editado = st.data_editor(
         df_filtrado,
-        use_container_width=True,
+        width="stretch",
         height=440,
         num_rows="fixed",
         key=f"editor_revision_{clave_segmento}_{firma_editor}",
@@ -1006,7 +1006,7 @@ with tab_rev:
             candidatos = res_sel.get("candidatos") or []
             if candidatos:
                 df_cand = pd.DataFrame(candidatos)
-                st.dataframe(df_cand, use_container_width=True, hide_index=True,
+                st.dataframe(df_cand, width="stretch", hide_index=True,
                              column_config={
                                  "score": st.column_config.ProgressColumn(
                                      "Score", min_value=0, max_value=100,
@@ -1046,24 +1046,24 @@ with tab_rev:
             act1, act2, act3, act4 = st.columns(4)
             with act1:
                 if st.button("👍 Marcar confiable", key=f"ok_{tok_sel}",
-                             use_container_width=True):
+                             width="stretch"):
                     _set_correccion(tok_sel, estado="confirmado")
                     st.rerun()
             with act2:
                 if st.button("❌ Quitar match", key=f"quitar_{tok_sel}",
-                             use_container_width=True,
+                             width="stretch",
                              help="Deja el concepto en $0 para capturarlo a mano."):
                     _set_correccion(tok_sel, clave="", pu_manual=None,
                                     estado="sin_match")
                     st.rerun()
             with act3:
                 if st.button("💰 Quitar PU manual", key=f"nopu_{tok_sel}",
-                             use_container_width=True):
+                             width="stretch"):
                     _set_correccion(tok_sel, pu_manual=None)
                     st.rerun()
             with act4:
                 if st.button("↩️ Restaurar automático", key=f"reset_{tok_sel}",
-                             use_container_width=True,
+                             width="stretch",
                              help="Borra todas las correcciones de este concepto."):
                     corr = dict(st.session_state.get("correcciones") or {})
                     corr.pop(tok_sel, None)
@@ -1172,7 +1172,7 @@ with tab_rev:
                  "Actualizado": r.get("actualizado", "")}
                 for r in al_idx.values()
             ])
-            st.dataframe(df_al, use_container_width=True, hide_index=True,
+            st.dataframe(df_al, width="stretch", hide_index=True,
                          height=180)
             sel_al = st.selectbox(
                 "Alias a eliminar", options=list(al_idx.keys()),
@@ -1196,7 +1196,7 @@ with tab_rev:
                  "Actualizado": r.get("actualizado", "")}
                 for r in co_idx.values()
             ])
-            st.dataframe(df_co, use_container_width=True, hide_index=True,
+            st.dataframe(df_co, width="stretch", hide_index=True,
                          height=180)
             sel_co = st.selectbox(
                 "Concepto local a eliminar", options=list(co_idx.keys()),
@@ -1221,7 +1221,7 @@ with tab_rev:
                  "Motivo": r.get("motivo", "")}
                 for r in pr_idx.values()
             ])
-            st.dataframe(df_pr, use_container_width=True, hide_index=True,
+            st.dataframe(df_pr, width="stretch", hide_index=True,
                          height=180)
             sel_pr = st.selectbox(
                 "Precio local a eliminar", options=list(pr_idx.keys()),
@@ -1265,7 +1265,7 @@ with tab_pres:
                 "pestaña **Revisión**.")
 
     st.dataframe(
-        df_pres, use_container_width=True, height=520, hide_index=True,
+        df_pres, width="stretch", height=520, hide_index=True,
         column_config={
             "Cantidad": st.column_config.NumberColumn(format="%.2f"),
             "PU": st.column_config.NumberColumn(format="$%.2f"),
@@ -1289,7 +1289,7 @@ with tab_pres:
          ).encode("utf-8")).hexdigest()[:8]
     df_pu_edit = st.data_editor(
         df_pu,
-        use_container_width=True,
+        width="stretch",
         height=420,
         num_rows="fixed",
         key=f"editor_pu_todos_{firma_pu}",
@@ -1349,7 +1349,7 @@ with tab_apu:
         df_apu = tabla_desglose(apu, proyecto)
         df_apu_edit = st.data_editor(
             df_apu,
-            use_container_width=True,
+            width="stretch",
             height=380,
             num_rows="fixed",
             key=f"apu_editor_{tok_apu}",
@@ -1407,7 +1407,7 @@ with tab_apu:
         col_ap1, col_ap2 = st.columns(2)
         with col_ap1:
             if st.button("🏭 Restaurar desglose original", key=f"btn_rest_apu_{tok_apu}",
-                         use_container_width=True):
+                         width="stretch"):
                 corr = dict(correcciones)
                 actual = dict(corr.get(tok_apu) or {})
                 actual.pop("lineas", None)
@@ -1420,7 +1420,7 @@ with tab_apu:
         with col_ap2:
             if st.button("👁️ Actualizar vista con este desglose",
                          key=f"btn_vista_apu_{tok_apu}", type="primary",
-                         use_container_width=True):
+                         width="stretch"):
                 actualizar_vista()
                 st.rerun()
 
@@ -1441,7 +1441,7 @@ with tab_hojas:
         if df_hoja.empty:
             st.info("Hoja vacía.")
         else:
-            st.dataframe(df_hoja, use_container_width=True, height=540,
+            st.dataframe(df_hoja, width="stretch", height=540,
                          hide_index=True)
         with open(ruta_vista, "rb") as f:
             st.download_button(
@@ -1499,7 +1499,7 @@ with tab_exp:
     e2.metric("Gran total (IVA incl.)", f"${totales_exp['gran_total']:,.2f}")
 
     if st.button("📦 Generar Excel + PDF finales", type="primary",
-                 use_container_width=True):
+                 width="stretch"):
         try:
             with st.status("Exportando resultado final...", expanded=True) as status:
                 carpeta_salida.mkdir(parents=True, exist_ok=True)
@@ -1548,7 +1548,7 @@ with tab_exp:
                 file_name=f"presupuesto_{st.session_state.get('archivo_nombre', 'proyecto.xlsx')}",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 type="primary",
-                use_container_width=True,
+                width="stretch",
             )
     if ruta_pdf and Path(ruta_pdf).exists():
         st.success(f"📄 PDF guardado en: `{ruta_pdf}`")
@@ -1559,7 +1559,7 @@ with tab_exp:
                 file_name=(f"presupuesto_"
                            f"{str(st.session_state.get('archivo_nombre', 'proyecto')).replace('.xlsx', '')}.pdf"),
                 mime="application/pdf",
-                use_container_width=True,
+                width="stretch",
             )
 
     st.divider()

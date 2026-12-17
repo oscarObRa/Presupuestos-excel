@@ -44,6 +44,7 @@ import re
 import sqlite3
 import sys
 import unicodedata
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -217,6 +218,52 @@ def _importar_api_costeo(repo: Optional[Path]):
         return None
 
 
+def _firma_bd(db: Path) -> tuple:
+    """Huella barata de la BD (archivo + WAL) para invalidar el caché."""
+    firma = []
+    for p in (db, Path(f"{db}-wal")):
+        try:
+            st = p.stat()
+            firma.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            firma.append(None)
+    return tuple(firma)
+
+
+@lru_cache(maxsize=16)
+def _info_bd_cached(db_str: str, _firma: tuple) -> dict:
+    """Lee los metadatos de la BD canónica una sola vez por versión.
+
+    Las vistas públicas (`v_concepto_publicado`, `v_apu_resumen`) tardan
+    ~2-3 s cada una; llamarlas en cada rerun de la UI congela la app.
+    """
+    db = Path(db_str)
+    info: dict = {"modo": "bd", "ruta": str(db)}
+    try:
+        conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        info["conceptos"] = conn.execute(
+            "SELECT COUNT(*) FROM v_concepto_publicado").fetchone()[0]
+        try:
+            info["apus"] = conn.execute(
+                "SELECT COUNT(*) FROM v_apu_resumen").fetchone()[0]
+        except Exception:
+            info["apus"] = None
+        try:
+            meta = dict(conn.execute(
+                "SELECT clave, valor FROM esquema_meta").fetchall())
+            info.update({k: meta.get(k) for k in
+                         ("version_esquema", "fecha_esquema", "moneda", "region")})
+            info["version"] = meta.get("version_esquema")
+            info["fecha_generado"] = meta.get("fecha_esquema")
+        except Exception:
+            pass
+        conn.close()
+    except Exception as e:
+        info["error"] = str(e)
+    return info
+
+
 def info_fuente_costos(repo: Optional[str | Path] = None) -> dict:
     """Describe la fuente de costos resuelta (para la UI y los diagnostics).
 
@@ -229,30 +276,7 @@ def info_fuente_costos(repo: Optional[str | Path] = None) -> dict:
     # 1) BD viva (modelo vigente)
     db = ruta_bd_canonica(repo_path)
     if db:
-        info = {"modo": "bd", "ruta": str(db)}
-        try:
-            conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
-            conn.row_factory = sqlite3.Row
-            info["conceptos"] = conn.execute(
-                "SELECT COUNT(*) FROM v_concepto_publicado").fetchone()[0]
-            try:
-                info["apus"] = conn.execute(
-                    "SELECT COUNT(*) FROM v_apu_resumen").fetchone()[0]
-            except Exception:
-                info["apus"] = None
-            try:
-                meta = dict(conn.execute(
-                    "SELECT clave, valor FROM esquema_meta").fetchall())
-                info.update({k: meta.get(k) for k in
-                             ("version_esquema", "fecha_esquema", "moneda", "region")})
-                info["version"] = meta.get("version_esquema")
-                info["fecha_generado"] = meta.get("fecha_esquema")
-            except Exception:
-                pass
-            conn.close()
-        except Exception as e:
-            info["error"] = str(e)
-        return info
+        return dict(_info_bd_cached(str(db), _firma_bd(db)))
 
     # 2) JSON (legacy)
     indice = ruta_indice(repo_path) if repo_path else None

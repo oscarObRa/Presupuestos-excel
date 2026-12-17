@@ -153,6 +153,11 @@ class CanonicoProvider:
     def __init__(self, repo: Optional[str] = None, db_path: Optional[str] = None):
         self.db_path = Path(db_path) if db_path else _descubrir_db(repo)
         self._conn: Optional[sqlite3.Connection] = None
+        # Caché en memoria por instancia (la instancia vive en session_state).
+        # Las vistas públicas tardan ~2-4 s por consulta: consultar por cada
+        # concepto (N+1) deja la app minutos en cada rerun. Se cargan una vez.
+        self._conceptos_cache: Optional[dict[str, dict]] = None
+        self._lineas_cache: Optional[dict[int, list[dict]]] = None
 
     # -- conexión ------------------------------------------------------
     def _c(self) -> sqlite3.Connection:
@@ -176,46 +181,79 @@ class CanonicoProvider:
                 self._conn = None
 
     # -- consultas -----------------------------------------------------
+    def _cargar_conceptos(self) -> dict[str, dict]:
+        if self._conceptos_cache is not None:
+            return self._conceptos_cache
+        cache: dict[str, dict] = {}
+        if self.disponible:
+            try:
+                rows = self._c().execute(
+                    """
+                    SELECT clave, descripcion, unidad, paquete,
+                           precio_unitario, precio_unitario_apu,
+                           precio_unitario_publicado, precio_unitario_manual,
+                           origen_precio, diferencia_publicado_apu,
+                           apu_id, costo_directo, subtotal_1, subtotal_2, utilidad
+                    FROM v_concepto_pu
+                    """
+                ).fetchall()
+                for row in rows:
+                    d = dict(row)
+                    clave = d.get("clave")
+                    if clave is not None:
+                        cache.setdefault(str(clave), d)
+            except Exception:
+                return {}
+        self._conceptos_cache = cache
+        return cache
+
+    def _cargar_lineas(self) -> dict[int, list[dict]]:
+        if self._lineas_cache is not None:
+            return self._lineas_cache
+        cache: dict[int, list[dict]] = {}
+        if self.disponible:
+            try:
+                rows = self._c().execute(
+                    """
+                    SELECT apu_id, orden, insumo_clave, descripcion, tipo,
+                           unidad, modo_cantidad, cantidad, rendimiento,
+                           cantidad_calculada, factor_desperdicio,
+                           costo_unitario, importe, origen_costo,
+                           precio_unitario_override, motivo_override
+                    FROM v_apu_linea_costo
+                    WHERE apu_es_vigente = 1
+                    ORDER BY apu_id, orden
+                    """
+                ).fetchall()
+                for row in rows:
+                    d = dict(row)
+                    try:
+                        apu_id = int(d.pop("apu_id"))
+                    except (TypeError, ValueError):
+                        continue
+                    cache.setdefault(apu_id, []).append(d)
+            except Exception:
+                return {}
+        self._lineas_cache = cache
+        return cache
+
     def concepto(self, clave: str) -> Optional[dict]:
         """Datos del concepto con el PU que manda y su origen."""
         if not self.disponible:
             return None
-        try:
-            row = self._c().execute(
-                """
-                SELECT clave, descripcion, unidad, paquete,
-                       precio_unitario, precio_unitario_apu,
-                       precio_unitario_publicado, precio_unitario_manual,
-                       origen_precio, diferencia_publicado_apu,
-                       apu_id, costo_directo, subtotal_1, subtotal_2, utilidad
-                FROM v_concepto_pu WHERE clave = ?
-                """,
-                (str(clave),),
-            ).fetchone()
-        except Exception:
-            return None
-        return dict(row) if row else None
+        con = self._cargar_conceptos().get(str(clave))
+        return dict(con) if con is not None else None
 
     def lineas_de(self, apu_id: int) -> list[dict]:
         """Matriz APU valuada (v_apu_linea_costo)."""
         if not self.disponible:
             return []
         try:
-            rows = self._c().execute(
-                """
-                SELECT orden, insumo_clave, descripcion, tipo, unidad,
-                       modo_cantidad, cantidad, rendimiento, cantidad_calculada,
-                       factor_desperdicio, costo_unitario, importe,
-                       origen_costo, precio_unitario_override, motivo_override
-                FROM v_apu_linea_costo
-                WHERE apu_id = ? AND apu_es_vigente = 1
-                ORDER BY orden
-                """,
-                (apu_id,),
-            ).fetchall()
-        except Exception:
+            clave_apu = int(apu_id)
+        except (TypeError, ValueError):
             return []
-        return [dict(r) for r in rows]
+        lineas = self._cargar_lineas().get(clave_apu, [])
+        return [dict(r) for r in lineas]
 
     def apu_de(self, clave: str, paquete: Optional[str] = None) -> Optional[dict]:
         """APU de un concepto con el PU oficial de la canónica."""
