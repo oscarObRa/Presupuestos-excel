@@ -39,6 +39,22 @@ COLUMNAS_5 = ["id", "partida", "concepto", "unidad", "cantidad"]
 
 # Patrones que identifican una fila de partida/subpartida
 PATRON_PARTIDA = re.compile(r"^\s*(PARTIDA|SUBPARTIDA|SUB-?PARTIDA)", re.IGNORECASE)
+PATRON_SUBPARTIDA = re.compile(r"^\s*SUB-?PARTIDA", re.IGNORECASE)
+# Códigos jerárquicos tipo "1", "1.1", "1.1.1", "A.01"
+PATRON_CODIGO = re.compile(r"^\s*[A-Za-z0-9]+(?:\.\d+)+\s*$")
+
+
+def _texto(valor) -> str:
+    """Convierte una celda a texto limpio; NaN/None/vacío -> ''."""
+    if valor is None:
+        return ""
+    try:
+        if pd.isna(valor):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    s = str(valor).strip()
+    return "" if s.lower() in ("", "nan", "none") else s
 
 
 def _columna_vacia(serie: pd.Series) -> bool:
@@ -63,21 +79,74 @@ def _descartar_columnas_fantasma(df: pd.DataFrame) -> pd.DataFrame:
     return df.drop(columns=fantasma) if fantasma else df
 
 
-def _es_fila_partida(row_id, concepto, unidad, cantidad) -> bool:
-    """Determina si una fila es un encabezado de partida.
+def _es_fila_partida(row_id, concepto, unidad, cantidad, partida="") -> bool:
+    """Determina si una fila es un encabezado de partida/subpartida.
 
     Es partida si:
     - La columna id empieza con PARTIDA/SUBPARTIDA, O
-    - id tiene texto pero concepto, unidad y cantidad están vacías.
+    - no trae unidad ni cantidad y tiene texto en id, partida o concepto
+      (cubre el título en la columna id, en la columna partida o en la
+      columna concepto, p. ej. ``1.1 | PRELIMINARES | |``), O
+    - id tiene texto pero el resto de columnas están vacías.
     """
-    if pd.isna(row_id):
-        return False
-    row_id_str = str(row_id).strip()
-    if PATRON_PARTIDA.match(row_id_str):
+    rid = _texto(row_id)
+    conc = _texto(concepto)
+    uni = _texto(unidad)
+    cant = _texto(cantidad)
+    part = _texto(partida)
+
+    if PATRON_PARTIDA.match(rid):
         return True
+
+    if not uni:
+        # Sin unidad no puede ser un concepto válido. Si además no hay
+        # cantidad (o es 0), la fila es un encabezado de sección.
+        try:
+            cant_vacia = (not cant) or float(str(cant).replace(",", "")) == 0.0
+        except (TypeError, ValueError):
+            cant_vacia = not cant
+        if cant_vacia and (rid or part or conc):
+            return True
+
     # Fila con id pero sin datos → también la tratamos como encabezado
-    if row_id_str and pd.isna(concepto) and pd.isna(unidad) and pd.isna(cantidad):
+    if rid and not part and not conc and not uni and not cant:
         return True
+    return False
+
+
+def _titulo_partida(row_id, partida, concepto) -> str:
+    """Texto visible del encabezado, venga en id, partida o concepto."""
+    rid = _texto(row_id)
+    part = _texto(partida)
+    conc = _texto(concepto)
+
+    if PATRON_PARTIDA.match(rid):
+        extra = part or conc
+        if extra and extra.lower() not in rid.lower():
+            return f"{rid}: {extra}"
+        return rid
+    if part and (not conc or part.lower() == conc.lower()):
+        return part
+    if part and conc and part.lower() in conc.lower():
+        return conc
+    if conc:
+        if rid:
+            return f"{rid} {conc}".strip()
+        return conc
+    return part or rid
+
+
+def _es_subpartida(titulo: str, row_id, partida_actual: str,
+                   partida_default: str) -> bool:
+    """Distingue subpartida de partida de primer nivel."""
+    if PATRON_SUBPARTIDA.match(_texto(titulo)):
+        return True
+    rid = _texto(row_id)
+    if PATRON_CODIGO.match(rid):
+        segmentos = rid.strip().split(".")
+        # "1.0" suele ser partida de primer nivel; "1.1", "1.1.1" son subnivel.
+        if len(segmentos) >= 2 and segmentos[-1] not in ("0", "00"):
+            return True
     return False
 
 
@@ -116,16 +185,18 @@ def leer_entrada(ruta: str, partida_default: str = "GENERAL") -> list[dict]:
     df = _descartar_columnas_fantasma(df)
     columnas_encontradas = list(df.columns)
 
-    # Detectar formato
-    if columnas_encontradas == COLUMNAS_4:
-        pass  # partida se resolverá por filas incrustadas o default
-    elif columnas_encontradas == COLUMNAS_5:
-        pass  # partida viene en su propia columna
+    # Detectar formato (tolerando que las columnas vengan en otro orden)
+    if set(columnas_encontradas) == set(COLUMNAS_4):
+        df = df[COLUMNAS_4]
+    elif set(columnas_encontradas) == set(COLUMNAS_5):
+        df = df[COLUMNAS_5]
     else:
         raise ValueError(
             f"Columnas inesperadas: {columnas_encontradas}\n"
             f"Se esperaba: {COLUMNAS_4} (4 cols) o {COLUMNAS_5} (5 cols)"
         )
+
+    tiene_col_partida = "partida" in df.columns
 
     # Convertir a lista de diccionarios, detectando partidas
     conceptos = []
@@ -137,33 +208,45 @@ def leer_entrada(ruta: str, partida_default: str = "GENERAL") -> list[dict]:
         concepto = row.get("concepto")
         unidad = row.get("unidad")
         cantidad = row.get("cantidad")
+        partida_col = row.get("partida") if tiene_col_partida else None
+        partida_txt = _texto(partida_col)
 
         # ¿Es fila de partida/subpartida incrustada?
-        if _es_fila_partida(rid, concepto, unidad, cantidad):
-            titulo = str(rid).strip()
-            if PATRON_PARTIDA.match(titulo) and "SUB" in titulo.upper()[:12]:
-                subpartida_actual = titulo
-            else:
-                partida_actual = titulo
-                subpartida_actual = None
+        if _es_fila_partida(rid, concepto, unidad, cantidad, partida_txt):
+            titulo = _titulo_partida(rid, partida_txt, concepto)
+            if titulo:
+                if _es_subpartida(titulo, rid, partida_actual, partida_default):
+                    if partida_actual == partida_default:
+                        partida_actual = titulo
+                        subpartida_actual = None
+                    else:
+                        subpartida_actual = titulo
+                else:
+                    partida_actual = titulo
+                    subpartida_actual = None
             continue
 
         # Fila de concepto: validar campos obligatorios
-        if pd.isna(rid) or pd.isna(concepto) or pd.isna(unidad) or pd.isna(cantidad):
-            continue  # saltar filas totalmente vacías
+        rid_txt = _texto(rid)
+        concepto_txt = _texto(concepto)
+        unidad_txt = _texto(unidad)
+        if not rid_txt or not concepto_txt or not unidad_txt or pd.isna(cantidad):
+            continue  # saltar filas vacías o incompletas
 
-        # Si hay columna 'partida' explícita (formato 5 col), usarla
-        if "partida" in df.columns and pd.notna(row.get("partida")) and str(row.get("partida")).strip():
-            partida_asignada = str(row["partida"]).strip()
+        # Si hay columna 'partida' explícita (formato 5 col), usarla y
+        # conservarla para las filas siguientes con la celda combinada/vacía.
+        if partida_txt:
+            partida_actual = partida_txt
+            partida_asignada = partida_txt
         else:
             partida_asignada = partida_actual
 
         conceptos.append({
-            "id": str(rid).strip(),
+            "id": rid_txt,
             "partida": partida_asignada,
             "subpartida": subpartida_actual,
-            "concepto": str(concepto).strip(),
-            "unidad": str(unidad).strip(),
+            "concepto": concepto_txt,
+            "unidad": unidad_txt,
             "cantidad": float(cantidad),
         })
 

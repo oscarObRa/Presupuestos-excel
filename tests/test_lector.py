@@ -64,6 +64,63 @@ def test_partidas_incrustadas(carpeta: Path):
     print("  partidas/subpartidas incrustadas OK")
 
 
+def test_partida_en_columna_concepto(carpeta: Path):
+    """Partidas escritas en la columna concepto (id con código, sin unidad/cantidad)."""
+    df = pd.DataFrame({
+        "id": ["1.0", "C-1", "C-2", "2.0", "M-1"],
+        "concepto": ["CIMENTACION", "Excavación", "Relleno", "MUROS", "Muro"],
+        "unidad": [None, "m3", "m3", None, "m2"],
+        "cantidad": [None, 10.0, 5.0, None, 20.0],
+    })
+    cs = leer_entrada(_archivo(df, carpeta, "partidas_concepto.xlsx"))
+    assert len(cs) == 3, f"esperaba 3 conceptos, hay {len(cs)}"
+    assert "CIMENTACION" in cs[0]["partida"]
+    assert "CIMENTACION" in cs[1]["partida"]
+    assert "MUROS" in cs[2]["partida"]
+    print("  partidas en columna concepto OK")
+
+
+def test_partida_columna_explicita_y_combinada(carpeta: Path):
+    """Formato de 5 columnas con fila de partida y celdas combinadas."""
+    df = pd.DataFrame({
+        "id": ["1", "C-1", "C-2", "2", "M-1"],
+        "partida": ["PRELIMINARES", None, None, "MUROS", None],
+        "concepto": [None, "Trazo", "Limpieza", None, "Muro"],
+        "unidad": [None, "m2", "m2", None, "m2"],
+        "cantidad": [None, 10.0, 20.0, None, 15.0],
+    })
+    cs = leer_entrada(_archivo(df, carpeta, "partidas_col5.xlsx"))
+    assert len(cs) == 3, f"esperaba 3 conceptos, hay {len(cs)}"
+    assert cs[0]["partida"] == "PRELIMINARES"
+    assert cs[1]["partida"] == "PRELIMINARES"
+    assert cs[2]["partida"] == "MUROS"
+    print("  partida en columna propia + celdas combinadas OK")
+
+
+def test_partida_combinada_sin_fila_encabezado(carpeta: Path):
+    """5 columnas donde la partida solo aparece en la primera fila del grupo."""
+    df = pd.DataFrame({
+        "id": ["C-1", "C-2", "M-1"],
+        "partida": ["PRELIMINARES", None, "MUROS"],
+        "concepto": ["Trazo", "Limpieza", "Muro"],
+        "unidad": ["m2", "m2", "m2"],
+        "cantidad": [10.0, 20.0, 15.0],
+    })
+    cs = leer_entrada(_archivo(df, carpeta, "partidas_merged.xlsx"))
+    assert [c["partida"] for c in cs] == ["PRELIMINARES", "PRELIMINARES", "MUROS"]
+    print("  partida combinada sin encabezado OK")
+
+
+def test_columnas_en_otro_orden(carpeta: Path):
+    df = pd.DataFrame({
+        "id": ["A-1"], "unidad": ["m2"], "cantidad": [10.0],
+        "concepto": ["Losa"],
+    })
+    cs = leer_entrada(_archivo(df, carpeta, "orden.xlsx"))
+    assert len(cs) == 1 and cs[0]["concepto"] == "Losa"
+    print("  columnas en otro orden OK")
+
+
 def test_columnas_fantasma_vacias(carpeta: Path):
     """El bug real: Excel con celdas con formato -> 'Unnamed: 4/5' vacías."""
     wb = Workbook()
@@ -105,6 +162,10 @@ def main() -> int:
         carpeta = Path(tmp)
         test_formatos_basicos(carpeta)
         test_partidas_incrustadas(carpeta)
+        test_partida_en_columna_concepto(carpeta)
+        test_partida_columna_explicita_y_combinada(carpeta)
+        test_partida_combinada_sin_fila_encabezado(carpeta)
+        test_columnas_en_otro_orden(carpeta)
         test_columnas_fantasma_vacias(carpeta)
         test_unnamed_con_datos_se_rechaza(carpeta)
     print("\ntest_lector.py: TODAS LAS PRUEBAS PASARON")

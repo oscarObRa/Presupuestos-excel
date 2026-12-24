@@ -58,10 +58,14 @@ El sistema:
 **Archivo de entrada (`.xlsx`)**
 
 Cuatro columnas exactas: `id | concepto | unidad | cantidad`, o cinco:
-`id | partida | concepto | unidad | cantidad`. En el formato de 4 columnas se
-aceptan filas de encabezado `PARTIDA` / `SUBPARTIDA` incrustadas (columna `id`
-que empieza con `PARTIDA`/`SUB`, o `id` con texto y las demás columnas vacías):
-agrupan los conceptos siguientes.
+`id | partida | concepto | unidad | cantidad` (el orden de las columnas puede
+variar si los nombres son los mismos). Se aceptan filas de encabezado
+`PARTIDA` / `SUBPARTIDA` incrustadas: en la columna `id` (empieza con
+`PARTIDA`/`SUB` o tiene texto y las demás columnas vacías), en la columna
+`concepto` (sin unidad ni cantidad, p. ej. `1.0 | CIMENTACIÓN | |`) o en la
+columna `partida` (fila de encabezado o celdas combinadas que solo traen valor
+en la primera fila del grupo): agrupan los conceptos siguientes y nunca se
+toman como conceptos.
 
 **Repo de costeos**
 
