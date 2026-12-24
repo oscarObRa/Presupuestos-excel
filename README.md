@@ -571,3 +571,107 @@ Si el libro tiene errores, además se guarda una copia como
 | F7 | `validador.py` | Reporte limpio en caso feliz; detección de errores inyectados |
 | F8 | `llm.py` | Sugerencias en `Revisión` sin tocar otras hojas |
 | F9 | CLI final y pruebas end-to-end | Corre con archivos de ejemplo reales |
+
+---
+
+## Plan futuro: Apu, staging SQL y migración a PySide6
+
+**Estado:** plan acordado, pendiente de implementar (2026-12-23).
+
+La secuencia es deliberada: **no se migra el frontend hasta que Apu esté
+integrado y el flujo completo esté validado**. Streamlit se queda como
+laboratorio de pruebas, no como destino final.
+
+### Fase 1 — Exponer Apu como CLI + API
+
+- El Streamlit de `PU_LAB` (`apps/laboratorio_app.py`) queda como **banco de
+  pruebas** para validar generación, revisión y aprobación. No se invierte más
+  en su interfaz.
+- El núcleo de Apu se expone sin UI con dos clientes sobre los mismos servicios:
+  - **CLI** (Typer) para solicitar, consultar, revisar, aprobar/rechazar y
+    promover borradores.
+  - **API local** (FastAPI) con los mismos casos de uso, progreso de tareas
+    largas (SSE/WebSocket) y contrato estable para futuros clientes.
+- Comandos de referencia:
+  ```bat
+  apu solicitar "muro de tablaroca de 1/2 pulgada" --unidad m2 --alcance ambiguo
+  apu estado BR-xxxx
+  apu aprobar BR-xxxx --aprobado-por "Ing. ..."
+  apu promover BR-xxxx --destino staging
+  ```
+- La integración con este repo se hace por **CLI/API o paquete**, no importando
+  `PU_LAB\src` directamente (ambos repos usan el nombre `src` y hay rutas
+  fijas que deben volverse configurables).
+
+### Fase 2 — Staging SQL con la estructura de la canónica
+
+- Crear `costos_staging.db` (ruta configurable con `PONTEM_STAGING_DB`) con el
+  **mismo esquema que `costos_canonico.db`**: tablas, vistas, triggers y
+  `esquema_meta` (versión actual v1.8). Se parte de un clon/snapshot reciente de
+  la canónica.
+- Añadir solo una tabla de control, `propuesta_costeo`, con:
+  `borrador_codigo`, `clave_concepto`, `accion`, `estado_costeo`
+  (`pendiente | aprobada | rechazada | importada`), `aprobado_por_lab`, fechas,
+  hash del payload y notas.
+- **Solo borradores `aprobado` se escriben al staging**, de forma atómica. La
+  promoción desde Apu apunta al staging por defecto; la escritura directa a
+  `costos_canonico.db` queda deshabilitada.
+- El staging puede llevar conceptos provisionales `PRE-XXXX`, versiones nuevas
+  de APU y altas de insumos. Los `insumo_pendiente` sin resolver deben quedar
+  bloqueados o viajar con clave provisional marcada para revisión de Costeo.
+- **Costeo es el único que importa a la canónica**, con un proceso separado:
+  1. revisa propuestas pendientes del staging;
+  2. valida versión de esquema, colisiones de claves, unidades, cantidades,
+     PU calculado en vistas y outliers;
+  3. aprueba o rechaza y hace el merge transaccional a `costos_canonico.db`;
+  4. registra la aprobación y marca la propuesta como `importada`.
+- El merge se hace **por claves naturales** (`conceptos.clave`,
+  `insumos.clave`, `cuadrillas.clave`, `equipos.clave`,
+  `apus.codigo`/`concepto_id + version`), nunca copiando IDs entre bases.
+- El staging es una bandeja de propuestas, no una fuente de verdad.
+
+### Fase 3 — Integrar Apu en el Streamlit actual de Presupuestos
+
+- Sin migrar todavía la UI de este repo. En la pestaña **Revisión**, para una
+  fila `sin_match` o con PU $0, añadir **“Completar con Apu”**.
+- Al pulsarlo se envía al CLI/API: descripción, unidad, alcance y contexto
+  opcional del proyecto/partida. Apu crea el borrador y devuelve
+  `borrador_codigo` y la clave provisional `PRE-XXXX`.
+- La UI actual muestra el estado del borrador
+  (`borrador_ia → en_revision → aprobado → en_staging → en_canonica`) y mantiene
+  la relación con el token del renglón. La revisión y aprobación se hacen en
+  Apu; este repo **nunca escribe en la canónica**.
+- Una vez que Costeo importa el APU a la canónica, la siguiente carga del
+  catálogo vivo lo encuentra automáticamente. Hasta entonces sigue siendo una
+  propuesta en staging (puede mostrarse como PU local temporal claramente
+  etiquetado, sin confundirlo con el oficial).
+- Validación de la fase: concepto real sin match → borrador Apu → aprobación →
+  staging → importación de prueba en una copia de la canónica → siguiente
+  presupuesto lo encuentra.
+
+### Fase 4 — Migrar el frontend a PySide6
+
+- Se hace **solo después** de que Apu esté integrado y la Fase 3 esté validada.
+- Cliente de escritorio **PySide6** que consume la misma FastAPI (o la misma
+  capa de servicios, sin duplicar lógica de negocio):
+  - cola de solicitudes/borradores con estados;
+  - matriz de APU editable con `QTableView` + `QAbstractTableModel`;
+  - alertas, supuestos, diffs y guardrails;
+  - aprobar/rechazar y promover a staging;
+  - progreso de tareas LLM en segundo plano con `QThread`/señales Qt.
+- El CLI y la API se conservan como contrato y automatización; las pruebas de
+  UI se hacen con `pytest-qt`/QtTest en modo offscreen y el empaquetado con
+  PyInstaller/Nuitka.
+- Streamlit queda como prototipo/laboratorio histórico, no como aplicación
+  de producción.
+
+### Reglas de arquitectura para estas fases
+
+- `laboratorio_apu.db`: estado operativo del laboratorio (borradores, revisión,
+  correcciones, bitácora).
+- `canonico_lab.db` / `costos_canonico.db`: lectura de referencia y consumo;
+  nunca escritura desde la UI de Presupuestos.
+- `costos_staging.db`: propuestas aprobadas esperando verificación de Costeo.
+- `costos_canonico.db`: solo la escribe el importador de Costeo.
+- Un mismo núcleo y contrato de servicios para CLI, FastAPI, Streamlit de
+  pruebas y PySide6.
