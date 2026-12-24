@@ -74,14 +74,14 @@ def test_portada_sin_pie_de_totales():
                            if str(ws.cell(row=r, column=1).value).strip() == "Total"), None)
         check(fila_total is not None, "la Portada tiene su fila 'Total'")
         if fila_total:
-            formula = ws.cell(row=fila_total, column=6).value
+            formula = ws.cell(row=fila_total, column=15).value
             check(isinstance(formula, str) and formula.startswith("=Presupuesto!"),
                   f"el Total de la Portada referencia al Presupuesto (fue {formula!r})")
         wb.close()
 
 
 def test_portada_importes_en_su_propia_fila():
-    print("\n3. Los importes de la Portada se calculan en su propia fila")
+    print("\n3. Los importes de la Portada se calculan en su propia fila (retícula A:Q)")
     with tempfile.TemporaryDirectory() as tmp:
         ruta, _, _ = construir_de_prueba(tmp)
         wb = openpyxl.load_workbook(ruta)
@@ -90,10 +90,9 @@ def test_portada_importes_en_su_propia_fila():
         ok = True
         detalle = []
         for r, _ in filas:
-            formula = ws.cell(row=r, column=6).value
-            # En la Portada el P.U. está en la columna E (en el Presupuesto está
-            # en F): "=D*F" sería una referencia circular.
-            esperado = f"=D{r}*E{r}"
+            formula = ws.cell(row=r, column=15).value
+            # En la Portada A:Q Cantidad está en M y P.U. en N -> Importe en O =M{r}*N{r}
+            esperado = f"=M{r}*N{r}"
             if formula != esperado:
                 ok = False
                 detalle.append(f"fila {r}: {formula!r} != {esperado!r}")
@@ -373,14 +372,18 @@ def test_sobrecosto_unico_y_financiamiento():
         check("Utilidad (% del CD + CI)" not in etqs_pres,
               "Presupuesto NO vuelve a cobrar Utilidad")
 
-        # 3) Portada usa datos reales del proyecto (B-30)
+        # 3) Portada usa retícula A:Q y datos reales del proyecto (B-30 + ADN_ICEL)
         ws_port = wb["Portada"]
-        check(ws_port["B13"].value == "Cliente de prueba",
-              f"Portada lee cliente real: {ws_port['B13'].value!r}")
-        check(ws_port["B15"].value == "PRUEBA AUTOMATICA",
-              f"Portada lee proyecto real: {ws_port['B15'].value!r}")
+        check(ws_port["C13"].value == "Cliente de prueba",
+              f"Portada A:Q lee cliente real en C13: {ws_port['C13'].value!r}")
+        check(ws_port["C15"].value == "PRUEBA AUTOMATICA",
+              f"Portada A:Q lee proyecto real en C15: {ws_port['C15'].value!r}")
         check("25 de noviembre de 2026" in str(ws_port["A7"].value or ""),
-              f"Portada usa fecha real formateada: {ws_port['A7'].value!r}")
+              f"Portada A:Q usa fecha real formateada en A7: {ws_port['A7'].value!r}")
+        check(ws_port["L7"].value == "TEST-01",
+              f"Portada A:Q coloca folio en L7: {ws_port['L7'].value!r}")
+        check(abs(float(ws_port.column_dimensions["K"].width or 0) - 72.8) < 0.2,
+              f"retícula A:Q aplicada (ancho K=72.8): {ws_port.column_dimensions['K'].width}")
         wb.close()
 
 
@@ -486,6 +489,52 @@ def test_sanitizacion_formulas_excel():
         wb.close()
 
 
+def test_composicion_real_cuadrillas_b14():
+    print("\n18. B-14: composición real de cuadrillas (VLOOKUP vivo a Calculo_categoria)")
+    from tests.fixtures import APUFake, ENTRADA, PROYECTO, ClienteFake, matcher_de_prueba
+    from src.constructor import construir_presupuesto
+
+    class APUFakeConCuadrilla(APUFake):
+        def cuadrilla_detalle(self, clave: str):
+            if clave == "1A1P":
+                return [
+                    {"categoria": "Oficial Albañil", "cantidad": 1.0},
+                    {"categoria": "Ayudante General", "cantidad": 1.0},
+                ]
+            return []
+
+    resultados = matcher_de_prueba(ClienteFake()).emparejar(ENTRADA)
+    plantilla = Path(__file__).resolve().parents[1] / "plantillas" / "machote.xlsx"
+    with tempfile.TemporaryDirectory() as tmp:
+        ruta = construir_presupuesto(
+            ruta_plantilla=str(plantilla),
+            proyecto=PROYECTO,
+            resultados_matcheo=resultados,
+            carpeta_salida=tmp,
+            apu_provider=APUFakeConCuadrilla(),
+            incluir_revision=False,
+            validar=True,
+            recalcular=False,
+        )
+        wb = openpyxl.load_workbook(ruta)
+        ws_c = wb["Cuadrillas"]
+        fila_1a1p = next(
+            (r for r in range(5, ws_c.max_row + 1)
+             if "1A1P" in str(ws_c.cell(row=r, column=10).value or "")),
+            None,
+        )
+        check(fila_1a1p is not None, "cuadrilla 1A1P escrita en Cuadrillas")
+        if fila_1a1p:
+            check(ws_c.cell(row=fila_1a1p, column=4).value == "Oficial Albañil",
+                  f"Categoría 1 = Oficial Albañil: {ws_c.cell(row=fila_1a1p, column=4).value}")
+            check(ws_c.cell(row=fila_1a1p, column=6).value == "Ayudante General",
+                  f"Categoría 2 = Ayudante General: {ws_c.cell(row=fila_1a1p, column=6).value}")
+            f_jornal = ws_c.cell(row=fila_1a1p, column=9).value
+            check(isinstance(f_jornal, str) and "VLOOKUP" in f_jornal and "Calculo_categoria" in f_jornal,
+                  f"$/Jornal usa fórmula viva a Calculo_categoria: {f_jornal}")
+        wb.close()
+
+
 def main():
     print("=== PRUEBAS DE CONSTRUCTOR ===")
     test_portada_sin_duplicados()
@@ -505,6 +554,7 @@ def main():
     test_pdf_excluye_revision_y_explosion()
     test_ids_duplicados_no_colisionan()
     test_sanitizacion_formulas_excel()
+    test_composicion_real_cuadrillas_b14()
 
     print("\n" + "=" * 50)
     if FALLOS:

@@ -90,8 +90,10 @@ from src.sesion_service import (
     generar_borrador_propuesta,
     guardar_apu_en_correcciones,
     lineas_desde_tabla_apu,
+    promover_borrador_a_staging,
     recomparar_sesion,
 )
+from src.staging_client import obtener_estado_staging, ruta_staging_db
 from src.apu_headless_client import (
     ApuHeadlessError,
     aprobar as apu_headless_aprobar,
@@ -1108,14 +1110,49 @@ def dialogo_completar_con_apu(tok: str):
                     st.error(apu_headless_error(resp_r))
 
     st.divider()
+    staging_path = ruta_staging_db()
+    reg_staging = obtener_estado_staging(codigo) if staging_path else None
+    if reg_staging:
+        st.success(
+            f"📥 En staging SQL (`{staging_path.name}`): estado Costeo "
+            f"**{reg_staging.get('estado_costeo', 'pendiente')}** · "
+            f"clave `{reg_staging.get('clave_concepto', '')}`"
+        )
     st.caption(
-        "📤 La promoción a `costos_canonico.db` no se ejecuta desde Presupuestos. "
-        "Este contrato v1.0 exige `--confirmar` y escribe directo a producción; "
-        "la salida controlada a staging SQL y la importación por Costeo quedan "
-        "para la siguiente fase."
+        "📤 La promoción a `costos_canonico.db` **nunca** se ejecuta desde Presupuestos. "
+        "Solo borradores **aprobados** pueden enviarse a la bandeja `costos_staging.db` "
+        "(variable `PONTEM_STAGING_DB`) para revisión e importación de Costeo."
     )
-    st.button("📤 Promover a staging SQL (pendiente de contrato staging)",
-              disabled=True, key=f"apu_promover_{tok}")
+    puede_staging = (str(estado).lower() == "aprobado") and (staging_path is not None)
+    ayuda_staging = (
+        f"Envía el borrador aprobado a {staging_path}"
+        if puede_staging
+        else (
+            "Primero aprueba el borrador."
+            if staging_path is not None
+            else "Define la variable de entorno PONTEM_STAGING_DB apuntando a costos_staging.db."
+        )
+    )
+    if st.button(
+        "📤 Promover borrador aprobado a staging SQL",
+        disabled=not puede_staging,
+        help=ayuda_staging,
+        key=f"apu_promover_{tok}",
+    ):
+        res_st = promover_borrador_a_staging(
+            datos,
+            aprobado_por=aprobado_por.strip() or "USUARIO",
+            notas=f"Presupuesto: {st.session_state.get('archivo_nombre', '')}",
+        )
+        if res_st.get("ok"):
+            _apu_guardar_registro(tok, estado="en_staging")
+            st.success(
+                f"Borrador `{codigo}` registrado en staging SQL "
+                f"(vía `{res_st.get('via')}`). Costeo podrá revisarlo e importarlo."
+            )
+            st.rerun()
+        else:
+            st.error(f"No se pudo promover a staging: {res_st.get('error')}")
 
 
 tab_rev, tab_pres, tab_apu, tab_hojas, tab_val, tab_exp = st.tabs([

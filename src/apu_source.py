@@ -101,8 +101,12 @@ def _siguiente_valor(row, k):
     return None
 
 
-def parsear_hoja(ws) -> list[dict]:
-    """Extrae todos los APUs de una hoja. Devuelve lista de dicts."""
+def parsear_hoja(ws, contadores: Optional[dict] = None) -> list[dict]:
+    """Extrae todos los APUs de una hoja. Devuelve lista de dicts.
+
+    Si se pasa `contadores`, incrementa `descartadas_sin_seccion` cuando una
+    fila válida de insumo aparece sin encabezado de sección reconocido (B-09).
+    """
     filas = list(ws.iter_rows(values_only=True))
     n = len(filas)
     apus = []
@@ -199,17 +203,21 @@ def parsear_hoja(ws) -> list[dict]:
                 costo_i = _num(rowk[c_costo]) if (c_costo is not None and c_costo < len(rowk)) else None
                 total_i = _num(rowk[c_total]) if (c_total is not None and c_total < len(rowk)) else None
                 if (clave_i not in (None, "") and desc_i not in (None, "")
-                        and cant_i is not None and costo_i is not None
-                        and seccion_actual is not None):
-                    apu["insumos"].append({
-                        "tipo": seccion_actual,
-                        "clave": str(clave_i).strip(),
-                        "descripcion": str(desc_i).strip(),
-                        "unidad": str(rowk[c_uni]).strip() if (c_uni is not None and c_uni < len(rowk) and rowk[c_uni] is not None) else "",
-                        "cantidad": cant_i,
-                        "costo": costo_i,
-                        "total": total_i if total_i is not None else round(cant_i * costo_i, 4),
-                    })
+                        and cant_i is not None and costo_i is not None):
+                    if seccion_actual is not None:
+                        apu["insumos"].append({
+                            "tipo": seccion_actual,
+                            "clave": str(clave_i).strip(),
+                            "descripcion": str(desc_i).strip(),
+                            "unidad": str(rowk[c_uni]).strip() if (c_uni is not None and c_uni < len(rowk) and rowk[c_uni] is not None) else "",
+                            "cantidad": cant_i,
+                            "costo": costo_i,
+                            "total": total_i if total_i is not None else round(cant_i * costo_i, 4),
+                        })
+                    elif contadores is not None:
+                        contadores["descartadas_sin_seccion"] = (
+                            int(contadores.get("descartadas_sin_seccion", 0)) + 1
+                        )
             k += 1
 
         if apu["clave"] and apu["clave"].upper() != "DESCRIPCION":
@@ -219,7 +227,7 @@ def parsear_hoja(ws) -> list[dict]:
     return apus
 
 
-def parsear_archivo(path: str) -> list[dict]:
+def parsear_archivo(path: str, contadores: Optional[dict] = None) -> list[dict]:
     import openpyxl
     try:
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -229,7 +237,7 @@ def parsear_archivo(path: str) -> list[dict]:
     try:
         for name in wb.sheetnames:
             try:
-                out.extend(parsear_hoja(wb[name]))
+                out.extend(parsear_hoja(wb[name], contadores=contadores))
             except Exception:
                 continue
     finally:
@@ -291,6 +299,7 @@ class MatricesProvider:
         self.cache_dir = Path(cache_dir) if cache_dir else base / "cache"
         self._index: dict[str, dict] = {}
         self._cargado = False
+        self._descartadas_sin_seccion: int = 0
 
     @property
     def disponible(self) -> bool:
@@ -378,12 +387,14 @@ class MatricesProvider:
         if self.verbose:
             print(f"  Matrices encontradas: {len(archivos)} archivos")
         index: dict[str, dict] = {}
+        contadores = {"descartadas_sin_seccion": 0}
         for i, path in enumerate(archivos, 1):
             if self.verbose and i % 50 == 0:
                 print(f"    ... {i}/{len(archivos)}")
-            for apu in parsear_archivo(str(path)):
+            for apu in parsear_archivo(str(path), contadores=contadores):
                 index[apu["clave"]] = apu
         self._index = index
+        self._descartadas_sin_seccion = contadores["descartadas_sin_seccion"]
         self._cargado = True
         self._guardar_cache(index)
         return len(index)
@@ -396,7 +407,8 @@ class MatricesProvider:
     def stats(self) -> dict:
         return {"fuentes": str(self.fuentes) if self.fuentes else None,
                 "apus": len(self._index),
-                "disponible": self.disponible}
+                "disponible": self.disponible,
+                "descartadas_sin_seccion": self._descartadas_sin_seccion}
 
 
 if __name__ == "__main__":

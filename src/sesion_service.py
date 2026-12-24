@@ -445,6 +445,89 @@ def generar_borrador_propuesta(
     }
 
 
+def promover_borrador_a_staging(
+    datos_borrador: dict[str, Any],
+    *,
+    aprobado_por: str = "USUARIO",
+    notas: str = "",
+    staging_db: Optional[str | Path] = None,
+    usar_cli_apu: bool = True,
+) -> dict[str, Any]:
+    """Promueve un borrador `aprobado` a `costos_staging.db` (Fase 2).
+
+    Nunca invoca `promover --confirmar` contra la BD canónica. Si `PU_LAB` ya
+    expone `promover-staging` lo delega ahí; de lo contrario registra la
+    propuesta en `costos_staging.db` vía `src/staging_client.py`.
+    """
+    from src.staging_client import (
+        StagingError,
+        registrar_propuesta_staging,
+        ruta_staging_db,
+    )
+
+    codigo = str((datos_borrador or {}).get("borrador_codigo") or "").strip()
+    clave = str((datos_borrador or {}).get("clave_concepto") or "").strip()
+    estado = str((datos_borrador or {}).get("estado") or "").strip().lower()
+    payload = (datos_borrador or {}).get("payload") or datos_borrador or {}
+
+    if estado != "aprobado":
+        return {
+            "ok": False,
+            "error": f"El borrador debe estar 'aprobado' antes de enviarlo a staging (actual: {estado or '—'}).",
+            "via": None,
+        }
+
+    db_resuelta = ruta_staging_db(staging_db)
+    if usar_cli_apu and codigo:
+        try:
+            from src.apu_headless_client import (
+                ApuHeadlessError,
+                promover_staging as apu_promover_staging,
+            )
+            resp = apu_promover_staging(
+                codigo,
+                aprobado_por=aprobado_por,
+                staging_db=str(db_resuelta) if db_resuelta else None,
+            )
+            if resp.get("ok"):
+                return {
+                    "ok": True,
+                    "via": "apu_headless",
+                    "estado_staging": "en_staging",
+                    "data": resp.get("data") or {},
+                }
+            # Si PU_LAB todavía no implementa `promover-staging`, caemos a staging_client.
+            errores = resp.get("errores") or []
+            no_soportado = any(
+                isinstance(e, dict) and e.get("codigo") == "entrada_invalida"
+                for e in errores
+            )
+            if not no_soportado:
+                from src.apu_headless_client import mensaje_error
+                return {"ok": False, "error": mensaje_error(resp), "via": "apu_headless"}
+        except ApuHeadlessError:
+            pass
+
+    try:
+        res = registrar_propuesta_staging(
+            borrador_codigo=codigo,
+            clave_concepto=clave or codigo,
+            estado_borrador=estado,
+            payload=payload if isinstance(payload, dict) else {"datos": payload},
+            aprobado_por_lab=aprobado_por,
+            notas=notas,
+            ruta=db_resuelta,
+        )
+        return {
+            "ok": True,
+            "via": "staging_client",
+            "estado_staging": "en_staging",
+            "data": res,
+        }
+    except StagingError as exc:
+        return {"ok": False, "error": str(exc), "via": "staging_client"}
+
+
 # ---------------------------------------------------------------------------
 # Helpers tabulares para matriz de Apu (`PU_LAB`)
 # ---------------------------------------------------------------------------

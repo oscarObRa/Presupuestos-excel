@@ -433,19 +433,79 @@ class Constructor:
                       for k, a in agg.items() if a.get("es_cuadrilla")]
         cuadrillas.sort(key=lambda t: t[0])
 
+        # Catálogo de categorías existentes en Calculo_categoria (para B-14)
+        cats_validas: dict[str, str] = {}
+        if "Calculo_categoria" in self.wb.sheetnames:
+            ws_cat = self.wb["Calculo_categoria"]
+            for r_cat in range(5, min(ws_cat.max_row, 50) + 1):
+                val_cat = ws_cat.cell(row=r_cat, column=1).value
+                if isinstance(val_cat, str) and val_cat.strip():
+                    cats_validas[val_cat.strip().lower()] = val_cat.strip()
+
         for id_local, clave_general, a in cuadrillas:
             for c in range(1, 11):
                 if estilos:
                     ws.cell(row=fila, column=c)._style = copy(estilos[c - 1])
             ws.cell(row=fila, column=1, value=id_local)
-            ws.cell(row=fila, column=2, value=a.get("desc", ""))
-            # Columnas C-H (composicion) se dejan vacias: la fuente general no
-            # trae el desglose por categoria, solo la tasa consolidada.
-            tasa = self._tasa_mayoritaria(a.get("tasas") or {}) or float(a.get("costo", 0) or 0)
-            celda_i = ws.cell(row=fila, column=9, value=round(tasa, 4))
-            celda_i.number_format = "$#,##0.00"
-            ws.cell(row=fila, column=10,
-                    value=f"{a.get('desc', '')} (origen: {clave_general[0]})")
+            ws.cell(row=fila, column=2, value=sanitizar_texto_excel(a.get("desc", "")))
+
+            # B-14: intentar poblar la composición real desde `v_cuadrilla_detalle`
+            detalle = []
+            if self.apu_provider is not None and hasattr(self.apu_provider, "cuadrilla_detalle"):
+                try:
+                    detalle = self.apu_provider.cuadrilla_detalle(str(clave_general[0])) or []
+                except Exception:
+                    detalle = []
+
+            integrantes_resueltos: list[tuple[float, str]] = []
+            if 1 <= len(detalle) <= 3 and cats_validas:
+                todos_validos = True
+                for item in detalle:
+                    cat_norm = str(item.get("categoria") or "").strip().lower()
+                    cat_exacta = cats_validas.get(cat_norm)
+                    if not cat_exacta:
+                        todos_validos = False
+                        break
+                    integrantes_resueltos.append((float(item.get("cantidad") or 0), cat_exacta))
+                if not todos_validos:
+                    integrantes_resueltos = []
+
+            if integrantes_resueltos:
+                partes_f = []
+                cols_pares = ((3, 4, "C", "D"), (5, 6, "E", "F"), (7, 8, "G", "H"))
+                for (cant_i, cat_i), (c_cant, c_cat, l_cant, l_cat) in zip(
+                    integrantes_resueltos, cols_pares
+                ):
+                    c_cel = ws.cell(row=fila, column=c_cant, value=round(cant_i, 4))
+                    c_cel.number_format = "0.00"
+                    ws.cell(row=fila, column=c_cat, value=cat_i)
+                    partes_f.append(
+                        f"{l_cant}{fila}*VLOOKUP({l_cat}{fila},Calculo_categoria!$A$5:$K$50,11,FALSE)"
+                    )
+                celda_i = ws.cell(row=fila, column=9, value="=" + "+".join(partes_f))
+                celda_i.number_format = "$#,##0.00"
+                comp_txt = " + ".join(f"{c:g}x {cat}" for c, cat in integrantes_resueltos)
+                ws.cell(
+                    row=fila, column=10,
+                    value=sanitizar_texto_excel(f"{comp_txt} (origen: {clave_general[0]})"),
+                )
+            else:
+                # Fallback seguro: tasa consolidada del catálogo/matriz
+                tasa = self._tasa_mayoritaria(a.get("tasas") or {}) or float(a.get("costo", 0) or 0)
+                celda_i = ws.cell(row=fila, column=9, value=round(tasa, 4))
+                celda_i.number_format = "$#,##0.00"
+                suf_det = ""
+                if detalle:
+                    suf_det = " | " + " + ".join(
+                        f"{float(it.get('cantidad') or 0):g}x {it.get('categoria', '')}"
+                        for it in detalle
+                    )
+                ws.cell(
+                    row=fila, column=10,
+                    value=sanitizar_texto_excel(
+                        f"{a.get('desc', '')} (origen: {clave_general[0]}){suf_det}"
+                    ),
+                )
             fila += 1
 
         if cuadrillas:
@@ -932,37 +992,36 @@ class Constructor:
 
     def escribir_portada(self, proyecto: dict, logo_path: Optional[str] = None,
                          resultados_matcheo: Optional[list] = None):
-        """Crea la hoja Portada (Propuesta Económica ICEL) con identidad visual corporativa.
-        
-        Estructura basada en caratula.xlsx + Pie de pagina.png:
-        - Logo ICEL + datos fiscales (esquina superior)
-        - Ciudad/Fecha + Clave propuesta
-        - Propuesta + Att'n + Proyecto
-        - Texto introductorio
-        - Tabla dinámica: Partidas → Conceptos con fórmulas
-        - Bloque financiero: Subtotal, IVA (16%), Total
-        - Condiciones, Exclusiones, Notas, Tiempo de ejecución
-        - Firma + Pie de página gráfico
+        """Crea la hoja Portada (Propuesta Económica) sobre la retícula A:Q del ADN.
+
+        Sigue `docs/ADN_ICEL.md` (`COLUMN_WIDTHS` de 17 columnas A:Q y `CELL_MAP`):
+        - Logo en A1 + datos fiscales en K1:Q2
+        - Ciudad/Fecha en A7:K7 + Folio en L7:Q7
+        - Propuesta en A10 / D10:Q10
+        - Att'n en A13 / Destinatario C13 / Cargo C14 / Proyecto C15
+        - Introducción en C17:Q17
+        - Sección económica en A20; tabla A:Q en fila 22 (headers) y 23+ (filas):
+            A:B = Id | C:K = Concepto | L = Unidad | M = Cantidad | N = P.U. | O:Q = Importe (=M*N)
+        - Bloque financiero: Subtotal, I.V.A., Total en O:Q (=Presupuesto!...)
+        - Condiciones, Exclusiones, Notas, Firma y Pie gráfico
         """
         if "Portada" in self.wb.sheetnames:
             del self.wb["Portada"]
         ws = self.wb.create_sheet("Portada", 0)
 
-        # Hoja limpia (sin cuadrícula). La retícula del ADN (A:Q) NO se aplica
-        # aquí todavía: esta Portada aún escribe en 6 columnas y los anchos de
-        # la retícula la destrozan (columnas de 1.5 con descripciones largas).
-        # PENDIENTE: reescribir esta hoja con la retícula A:Q del ADN y el
-        # CELL_MAP (docs/ADN_ICEL.md), tomando como referencia la carátula
-        # original (H:/Mi unidad/ICEL/PUs/CASA VENADO/caratula.xlsx).
+        # Vista limpia sin cuadrícula + anchos de la retícula A:Q del ADN
         self.dna.configurar_hoja_limpia(ws)
-        anchos_portada = {"A": 8, "B": 65, "C": 12, "D": 12, "E": 16, "F": 18}
-        for col, ancho in anchos_portada.items():
-            ws.column_dimensions[col].width = ancho
+        if not getattr(self.dna, "COLUMN_WIDTHS", None):
+            anchos_fallback = {
+                "A": 3.8, "B": 13.0, "C": 4.6, "D": 6.4, "E": 4.2, "F": 1.5,
+                "G": 4.0, "H": 3.5, "I": 12.2, "J": 4.5, "K": 72.8, "L": 11.5,
+                "M": 11.8, "N": 18.0, "O": 7.5, "P": 7.2, "Q": 4.6,
+            }
+            for col, ancho in anchos_fallback.items():
+                ws.column_dimensions[col].width = ancho
 
-        # --- FASE 1: ENCABEZADO CORPORATIVO Y METADATOS ---
+        # --- FASE 1: ENCABEZADO CORPORATIVO Y METADATOS (CELL_MAP A:Q) ---
         r = 1
-        
-        # Logo ICEL en A1
         try:
             if logo_path and os.path.exists(logo_path):
                 img = XLImage(logo_path)
@@ -985,42 +1044,55 @@ class Constructor:
                 f"{nombre_empresa} | RFC: {rfc_empresa}".strip(" |")
             )
         for i, linea in enumerate(datos_fiscales):
-            merge_y_escribir(ws, f"E{r+i}:F{r+i}", linea,
+            merge_y_escribir(ws, f"K{r+i}:Q{r+i}", linea,
                              font=self.dna.font_cuerpo_fallback(size=9),
                              alignment=self.dna.align_right())
 
-        # Ciudad y Fecha (fila 7): usa la fecha real del proyecto (B-30)
+        # Ciudad y Fecha en A7 (CELL_MAP lugar_fecha) + Folio en L7 (CELL_MAP folio)
         r = 7
         ciudad_default = domicilio[-1] if domicilio else ""
         fecha_raw = proyecto.get("fecha") or datetime.date.today().isoformat()
         ciudad_fecha = proyecto.get("ciudad_fecha") or self._formatear_ciudad_fecha(
             fecha_raw, ciudad_default
         )
-        escribir_celda(ws, r, 1, ciudad_fecha, font=self.dna.font_cuerpo_fallback(size=11))
-
-        # Clave de propuesta (columna F, fila 7) - alineado derecha
+        merge_y_escribir(ws, f"A{r}:K{r}", sanitizar_texto_excel(ciudad_fecha),
+                         font=self.dna.font_cuerpo_fallback(size=11),
+                         alignment=self.dna.align_left())
         clave_propuesta = proyecto.get("clave") or proyecto.get("cotizacion") or "COT-001"
-        escribir_celda(ws, r, 6, clave_propuesta, font=self.dna.font_partida(), alignment=self.dna.align_right())
+        merge_y_escribir(ws, f"L{r}:Q{r}", sanitizar_texto_excel(clave_propuesta),
+                         font=self.dna.font_partida(),
+                         alignment=self.dna.align_right())
 
-        # Propuesta (fila 10)
+        # Propuesta (fila 10: A10 etiqueta, D10 nombre_propuesta)
         r = 10
-        escribir_celda(ws, r, 1, "Propuesta:", font=self.dna.font_subtitulo_fallback())
-        merge_y_escribir(ws, f"B{r}:F{r}", proyecto.get("propuesta", "Propuesta Económica"),
-                         font=self.dna.font_cuerpo_fallback(bold=True, size=11))
+        merge_y_escribir(ws, f"A{r}:C{r}", "Propuesta:",
+                         font=self.dna.font_subtitulo_fallback(),
+                         alignment=self.dna.align_left())
+        merge_y_escribir(ws, f"D{r}:Q{r}",
+                         sanitizar_texto_excel(proyecto.get("propuesta", "Propuesta Económica")),
+                         font=self.dna.font_cuerpo_fallback(bold=True, size=11),
+                         alignment=self.dna.align_left())
 
-        # Att'n (fila 13): acepta cliente_nombre/cliente y proyecto_nombre/nombre (B-30)
+        # Att'n (filas 13-15: A13 etiqueta, C13 destinatario, C14 cargo, C15 empresa/proyecto)
         r = 13
         cliente_portada = proyecto.get("cliente_nombre") or proyecto.get("cliente") or ""
         proyecto_portada = proyecto.get("proyecto_nombre") or proyecto.get("nombre") or ""
-        escribir_celda(ws, r, 1, "Att'n:", font=self.dna.font_subtitulo_fallback())
-        escribir_celda(ws, r, 2, sanitizar_texto_excel(cliente_portada), font=self.dna.font_cuerpo_fallback())
-        r += 1
-        escribir_celda(ws, r, 2, sanitizar_texto_excel(proyecto.get("cliente_cargo", "")), font=self.dna.font_cuerpo_fallback())
-        r += 1
-        # Proyecto en negrita
-        escribir_celda(ws, r, 2, sanitizar_texto_excel(proyecto_portada), font=self.dna.font_partida())
+        merge_y_escribir(ws, f"A{r}:B{r}", "Att'n:",
+                         font=self.dna.font_subtitulo_fallback(),
+                         alignment=self.dna.align_left())
+        merge_y_escribir(ws, f"C{r}:Q{r}", sanitizar_texto_excel(cliente_portada),
+                         font=self.dna.font_cuerpo_fallback(),
+                         alignment=self.dna.align_left())
+        r = 14
+        merge_y_escribir(ws, f"C{r}:Q{r}", sanitizar_texto_excel(proyecto.get("cliente_cargo", "")),
+                         font=self.dna.font_cuerpo_fallback(),
+                         alignment=self.dna.align_left())
+        r = 15
+        merge_y_escribir(ws, f"C{r}:Q{r}", sanitizar_texto_excel(proyecto_portada),
+                         font=self.dna.font_partida(),
+                         alignment=self.dna.align_left())
 
-        # Texto introductorio (fila 17)
+        # Texto introductorio (fila 17: C17:Q17)
         r = 17
         empresa_intro = nombre_empresa or "nuestra empresa"
         texto_intro = proyecto.get(
@@ -1029,40 +1101,50 @@ class Constructor:
             "para la ejecución de los trabajos descritos a continuación, de acuerdo con los alcances, "
             "especificaciones y condiciones establecidas.",
         )
-        merge_y_escribir(ws, f"B{r}:F{r}", texto_intro,
+        merge_y_escribir(ws, f"C{r}:Q{r}", sanitizar_texto_excel(texto_intro),
                          font=self.dna.font_cuerpo_fallback(size=10),
                          alignment=self.dna.align_left())
+        ws.row_dimensions[r].height = 30
 
-        # --- FASE 2: TABLA DE PRESUPUESTO DINÁMICA ---
+        # --- FASE 2: TABLA DE PRESUPUESTO DINÁMICA (retícula A:Q, fila 20/22/23) ---
         r = 20
-        escribir_celda(ws, r, 1, "I.- Propuesta Económica:", font=self.dna.font_subtitulo_fallback())
-        r += 1
+        merge_y_escribir(ws, f"A{r}:Q{r}", "I.- Propuesta Económica:",
+                         font=self.dna.font_subtitulo_fallback(color=self.dna.VERDE_ICEL or self.dna.NEGRO),
+                         alignment=self.dna.align_left())
+        r = 22
 
-        # Obtener totales por partida del presupuesto para crear la tabla dinámica
-        # self._partidas contiene (nombre_partida, celda_subtotal)
-        cd = getattr(self, "_pres_cd", None)
-        ind = getattr(self, "_pres_ind", None)
-        util = getattr(self, "_pres_util", None)
         sin_iva = getattr(self, "_pres_sin_iva", None)
         iva = getattr(self, "_pres_iva", None)
         gran = getattr(self, "_pres_gran", None)
 
-        # Tabla de conceptos de la Portada.
-        # Se toma de la ESTRUCTURA registrada al escribir la hoja Presupuesto
-        # (partidas, subpartidas y conceptos). Antes se raspaba la hoja, lo que
-        # arrastraba el pie de totales como si fueran conceptos, duplicaba cada
-        # renglón y copiaba fórmulas relativas que apuntaban a otras filas.
         estructura = getattr(self, "_estructura_pres", None) or \
             self._estructura_desde_matcheo(resultados_matcheo or [])
 
-        # Encabezados de tabla en Portada (Verde ICEL)
-        headers_portada = ["Id", "Concepto", "Unidad", "Cantidad", "P.U.", "Importe"]
-        for i, h in enumerate(headers_portada, 1):
-            cell = ws.cell(row=r, column=i, value=h)
-            cell.font = self.dna.font_header_tabla_fallback(blanco=True)
-            cell.fill = self.dna.fill_verde_encabezado()
-            cell.border = self.dna.border_header_tabla()
-            cell.alignment = self.dna.align_center_nowrap()
+        # Encabezados de tabla en retícula A:Q (Verde ICEL)
+        bandas_header = [
+            ("A", "B", "Id"),
+            ("C", "K", "Concepto"),
+            ("L", "L", "Unidad"),
+            ("M", "M", "Cantidad"),
+            ("N", "N", "P.U."),
+            ("O", "Q", "Importe"),
+        ]
+        for c_ini, c_fin, titulo_h in bandas_header:
+            if c_ini != c_fin:
+                merge_y_escribir(ws, f"{c_ini}{r}:{c_fin}{r}", titulo_h,
+                                 font=self.dna.font_header_tabla_fallback(blanco=True),
+                                 fill=self.dna.fill_verde_encabezado(),
+                                 alignment=self.dna.align_center_nowrap())
+            else:
+                cell = ws[f"{c_ini}{r}"]
+                cell.value = titulo_h
+                cell.font = self.dna.font_header_tabla_fallback(blanco=True)
+                cell.fill = self.dna.fill_verde_encabezado()
+                cell.alignment = self.dna.align_center_nowrap()
+        for col in range(1, 18):
+            ws.cell(row=r, column=col).fill = self.dna.fill_verde_encabezado()
+            ws.cell(row=r, column=col).border = self.dna.border_header_tabla()
+        ws.row_dimensions[r].height = 22
         r += 1
 
         primera_fila_concepto = None
@@ -1070,18 +1152,18 @@ class Constructor:
         nombre_partida_actual = ""
 
         def _cerrar_partida():
-            """Escribe el subtotal de la partida actual (suma de la Portada)."""
+            """Escribe el subtotal de la partida actual (col O:Q)."""
             nonlocal r, fila_inicio_partida, nombre_partida_actual
             if fila_inicio_partida is None or not nombre_partida_actual:
                 return
-            merge_y_escribir(ws, f"B{r}:E{r}", f"Subtotal {nombre_partida_actual}",
+            merge_y_escribir(ws, f"C{r}:N{r}", f"Subtotal {nombre_partida_actual}",
                              font=self.dna.font_cuerpo_fallback(bold=True),
                              alignment=self.dna.align_left())
-            escribir_celda(ws, r, 6, f"=SUM(F{fila_inicio_partida}:F{r - 1})",
-                           font=self.dna.font_moneda(bold=True),
-                           alignment=self.dna.align_right(),
-                           number_format="$#,##0.00")
-            for col in range(1, 7):
+            merge_y_escribir(ws, f"O{r}:Q{r}", f"=SUM(O{fila_inicio_partida}:O{r - 1})",
+                             font=self.dna.font_moneda(bold=True),
+                             alignment=self.dna.align_right())
+            ws[f"O{r}"].number_format = "$#,##0.00"
+            for col in range(1, 18):
                 ws.cell(row=r, column=col).border = self.dna.border_celda()
             fila_inicio_partida = None
             nombre_partida_actual = ""
@@ -1093,112 +1175,113 @@ class Constructor:
             if tipo == "partida":
                 _cerrar_partida()
                 nombre_partida_actual = item.get("nombre", "") or ""
-                merge_y_escribir(ws, f"A{r}:F{r}", f"PARTIDA: {nombre_partida_actual}",
+                merge_y_escribir(ws, f"A{r}:Q{r}",
+                                 sanitizar_texto_excel(f"PARTIDA: {nombre_partida_actual}"),
                                  font=self.dna.font_partida(),
                                  alignment=self.dna.align_left())
-                # ADN ICEL: filas agrupadoras de partida con fondo suave #F2F5F0
-                for col in range(1, 7):
+                for col in range(1, 18):
                     ws.cell(row=r, column=col).border = self.dna.border_partida()
                     ws.cell(row=r, column=col).fill = self.dna.fill_gris_partida()
                 r += 1
                 continue
 
             if tipo == "subpartida":
-                merge_y_escribir(ws, f"A{r}:F{r}", f"SUBPARTIDA: {item.get('nombre', '')}",
+                merge_y_escribir(ws, f"A{r}:Q{r}",
+                                 sanitizar_texto_excel(f"SUBPARTIDA: {item.get('nombre', '')}"),
                                  font=self.dna.font_cuerpo_fallback(bold=True),
                                  alignment=self.dna.align_left())
-                for col in range(1, 7):
+                for col in range(1, 18):
                     ws.cell(row=r, column=col).border = self.dna.border_celda()
                     ws.cell(row=r, column=col).fill = self.dna.fill_verde_claro()
                 r += 1
                 continue
 
-            # --- Concepto ---
+            # --- Concepto en retícula A:Q ---
             if primera_fila_concepto is None:
                 primera_fila_concepto = r
 
-            escribir_celda(ws, r, 1, sanitizar_texto_excel(item.get("id") or ""), font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_center())
-            escribir_celda(ws, r, 2, sanitizar_texto_excel(item.get("descripcion") or ""), font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_left())
-            escribir_celda(ws, r, 3, sanitizar_texto_excel(item.get("unidad") or ""), font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_center())
-            escribir_celda(ws, r, 4, item.get("cantidad"), font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_center(), number_format="#,##0.00")
+            merge_y_escribir(ws, f"A{r}:B{r}", sanitizar_texto_excel(item.get("id") or ""),
+                             font=self.dna.font_cuerpo_fallback(),
+                             alignment=self.dna.align_center())
+            merge_y_escribir(ws, f"C{r}:K{r}", sanitizar_texto_excel(item.get("descripcion") or ""),
+                             font=self.dna.font_cuerpo_fallback(),
+                             alignment=self.dna.align_left())
+            escribir_celda(ws, r, 12, sanitizar_texto_excel(item.get("unidad") or ""),
+                           font=self.dna.font_cuerpo_fallback(),
+                           alignment=self.dna.align_center())
+            escribir_celda(ws, r, 13, item.get("cantidad"),
+                           font=self.dna.font_cuerpo_fallback(),
+                           alignment=self.dna.align_center(),
+                           number_format="#,##0.00")
 
-            # PU: referencia a la hoja APU (válida desde cualquier hoja) o valor del catálogo
             pu = item.get("pu")
             if pu is not None:
-                escribir_celda(ws, r, 5, pu,
+                escribir_celda(ws, r, 14, pu,
                                font=self.dna.font_moneda(),
                                alignment=self.dna.align_right(),
                                number_format="$#,##0.00")
 
-            # Importe: se calcula DENTRO de la Portada. En la Portada el P.U.
-            # está en la columna E (a diferencia del Presupuesto, donde está en
-            # F), así que el importe es =D{r}*E{r}. Copiar "=D8*F8" aquí
-            # produciría una referencia circular (F sería la propia celda).
-            escribir_celda(ws, r, 6, f"=D{r}*E{r}",
-                           font=self.dna.font_cuerpo_fallback(),
-                           alignment=self.dna.align_right(),
-                           number_format="$#,##0.00")
+            # Importe en O:Q = M{r}*N{r} (Cantidad × P.U. en su propia fila)
+            merge_y_escribir(ws, f"O{r}:Q{r}", f"=M{r}*N{r}",
+                             font=self.dna.font_cuerpo_fallback(),
+                             alignment=self.dna.align_right())
+            ws[f"O{r}"].number_format = "$#,##0.00"
 
-            for col in range(1, 7):
+            for col in range(1, 18):
                 ws.cell(row=r, column=col).border = self.dna.border_celda()
 
-            # Ajustar altura según descripción
             descripcion = item.get("descripcion")
             if descripcion:
-                lineas = max(1, (len(str(descripcion)) // 60) + 1)
+                lineas = max(1, (len(str(descripcion)) // 75) + 1)
                 ws.row_dimensions[r].height = max(15, lineas * 12.5)
 
             if fila_inicio_partida is None:
                 fila_inicio_partida = r
             r += 1
 
-        # Subtotal de la última partida
         _cerrar_partida()
 
-        # Si no hay conceptos, fallback a resumen por partidas
+        # Fallback a resumen por partidas si no hay conceptos
         if primera_fila_concepto is None:
             for nombre_part, celda_sub in getattr(self, "_partidas", []):
                 if " | " in nombre_part:
                     num_part, titulo_part = nombre_part.split(" | ", 1)
                 else:
                     num_part, titulo_part = "", nombre_part
-                escribir_celda(ws, r, 1, num_part, font=self.dna.font_partida(), alignment=self.dna.align_center())
-                merge_y_escribir(ws, f"B{r}:F{r}", titulo_part,
+                merge_y_escribir(ws, f"A{r}:B{r}", num_part,
+                                 font=self.dna.font_partida(), alignment=self.dna.align_center())
+                merge_y_escribir(ws, f"C{r}:Q{r}", sanitizar_texto_excel(titulo_part),
                                  font=self.dna.font_partida(), alignment=self.dna.align_left())
-                for col in range(1, 7):
+                for col in range(1, 18):
                     ws.cell(row=r, column=col).border = self.dna.border_partida()
                 r += 1
-                escribir_celda(ws, r, 1, "", font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_center())
-                merge_y_escribir(ws, f"B{r}:E{r}", "Subtotal " + nombre_part,
-                                 font=self.dna.font_cuerpo_fallback(bold=True), alignment=self.dna.align_left())
-                escribir_celda(ws, r, 6, f"=Presupuesto!{celda_sub}",
-                               font=self.dna.font_moneda(bold=True), alignment=self.dna.align_right(),
-                               number_format="$#,##0.00")
-                for col in range(1, 7):
+                merge_y_escribir(ws, f"C{r}:N{r}", "Subtotal " + nombre_part,
+                                 font=self.dna.font_cuerpo_fallback(bold=True),
+                                 alignment=self.dna.align_left())
+                merge_y_escribir(ws, f"O{r}:Q{r}", f"=Presupuesto!{celda_sub}",
+                                 font=self.dna.font_moneda(bold=True),
+                                 alignment=self.dna.align_right())
+                ws[f"O{r}"].number_format = "$#,##0.00"
+                for col in range(1, 18):
                     ws.cell(row=r, column=col).border = self.dna.border_celda()
                 r += 1
 
-        # --- FASE 3: TOTALES FINANCIEROS ---
-        r += 1  # espacio en blanco
+        # --- FASE 3: TOTALES FINANCIEROS (O:Q = Presupuesto!...) ---
+        r += 1
 
         def _fila_total(etiqueta: str, celda_presupuesto: Optional[str], *,
                         negrita: bool = False, con_fill: bool = False) -> int:
-            """Escribe una fila del bloque financiero de la Portada.
-
-            Todos los importes se referencian al Presupuesto con el prefijo de
-            hoja ('=Presupuesto!G16'), de modo que no dependan de filas locales.
-            """
             nonlocal r
-            merge_y_escribir(ws, f"A{r}:E{r}", etiqueta,
+            merge_y_escribir(ws, f"A{r}:N{r}", etiqueta,
                              font=self.dna.font_subtitulo_fallback() if not negrita
                              else self.dna.font_partida(size=12),
                              alignment=self.dna.align_right())
-            if celda_presupuesto:
-                escribir_celda(ws, r, 6, f"=Presupuesto!{celda_presupuesto}",
-                               font=self.dna.font_moneda(bold=negrita),
-                               alignment=self.dna.align_right(),
-                               number_format="$#,##0.00")
-            for col in range(1, 7):
+            merge_y_escribir(ws, f"O{r}:Q{r}",
+                             f"=Presupuesto!{celda_presupuesto}" if celda_presupuesto else "",
+                             font=self.dna.font_moneda(bold=negrita),
+                             alignment=self.dna.align_right())
+            ws[f"O{r}"].number_format = "$#,##0.00"
+            for col in range(1, 18):
                 ws.cell(row=r, column=col).border = self.dna.border_celda()
                 if con_fill:
                     ws.cell(row=r, column=col).fill = self.dna.fill_verde_claro()
@@ -1206,35 +1289,32 @@ class Constructor:
             r += 1
             return fila
 
-        # Subtotal sin IVA (los PUs ya integran indirectos, financiamiento y utilidad: B-28)
         fila_subtotal = _fila_total("Subtotal", sin_iva, negrita=True)
-        # I.V.A. (16%)
         if iva:
             fila_iva = _fila_total("I.V.A. (16%)", iva)
         else:
             fila_iva = r
-            merge_y_escribir(ws, f"A{r}:E{r}", "I.V.A. (16%)",
+            merge_y_escribir(ws, f"A{r}:N{r}", "I.V.A. (16%)",
                              font=self.dna.font_subtitulo_fallback(),
                              alignment=self.dna.align_right())
-            escribir_celda(ws, r, 6, f"=F{fila_subtotal}*Variables!B18",
-                           font=self.dna.font_moneda(),
-                           alignment=self.dna.align_right(),
-                           number_format="$#,##0.00")
-            for col in range(1, 7):
+            merge_y_escribir(ws, f"O{r}:Q{r}", f"=O{fila_subtotal}*Variables!B18",
+                             font=self.dna.font_moneda(),
+                             alignment=self.dna.align_right())
+            ws[f"O{r}"].number_format = "$#,##0.00"
+            for col in range(1, 18):
                 ws.cell(row=r, column=col).border = self.dna.border_celda()
             r += 1
-        # Total (negrita, resaltado)
         if gran:
             _fila_total("Total", gran, negrita=True, con_fill=True)
         else:
-            merge_y_escribir(ws, f"A{r}:E{r}", "Total",
+            merge_y_escribir(ws, f"A{r}:N{r}", "Total",
                              font=self.dna.font_partida(size=12),
                              alignment=self.dna.align_right())
-            escribir_celda(ws, r, 6, f"=F{fila_subtotal}+F{fila_iva}",
-                           font=self.dna.font_moneda(bold=True),
-                           alignment=self.dna.align_right(),
-                           number_format="$#,##0.00")
-            for col in range(1, 7):
+            merge_y_escribir(ws, f"O{r}:Q{r}", f"=O{fila_subtotal}+O{fila_iva}",
+                             font=self.dna.font_moneda(bold=True),
+                             alignment=self.dna.align_right())
+            ws[f"O{r}"].number_format = "$#,##0.00"
+            for col in range(1, 18):
                 ws.cell(row=r, column=col).border = self.dna.border_celda()
                 ws.cell(row=r, column=col).fill = self.dna.fill_verde_claro()
             r += 1
@@ -1279,44 +1359,42 @@ class Constructor:
         ])
 
         for seccion in secciones_notas:
-            # Título de sección
-            escribir_celda(ws, r, 1, seccion["titulo"], font=self.dna.font_subtitulo_fallback())
+            merge_y_escribir(ws, f"A{r}:Q{r}", seccion["titulo"],
+                             font=self.dna.font_subtitulo_fallback(color=self.dna.VERDE_ICEL or self.dna.NEGRO),
+                             alignment=self.dna.align_left())
             r += 1
-            
             for numero, texto in seccion["incisos"]:
-                escribir_celda(ws, r, 1, numero, font=self.dna.font_cuerpo_fallback(size=10), alignment=self.dna.align_center())
-                merge_y_escribir(ws, f"B{r}:F{r}", texto,
+                merge_y_escribir(ws, f"A{r}:B{r}", numero,
+                                 font=self.dna.font_cuerpo_fallback(size=10),
+                                 alignment=self.dna.align_center())
+                merge_y_escribir(ws, f"C{r}:Q{r}", texto,
                                  font=self.dna.font_cuerpo_fallback(size=10),
                                  alignment=self.dna.align_left())
-                # Ajustar altura de fila según longitud del texto
-                lineas_estimadas = max(1, (len(texto) // 65) + 1)
-                ws.row_dimensions[r].height = max(20, lineas_estimadas * 15)
-                for col in range(1, 7):
+                lineas_estimadas = max(1, (len(texto) // 85) + 1)
+                ws.row_dimensions[r].height = max(18, lineas_estimadas * 14)
+                for col in range(1, 18):
                     ws.cell(row=r, column=col).border = self.dna.border_celda()
                 r += 1
-            
-            r += 1  # espacio entre secciones
+            r += 1
 
         # --- FASE 5: FIRMA Y PIE DE PÁGINA GRÁFICO ---
         r += 2
         firmante = proyecto.get("firmante", getattr(self.dna, "FIRMANTE", ""))
         cargo_firmante = proyecto.get("cargo_firmante", getattr(self.dna, "CARGO_FIRMANTE", ""))
-        
-        merge_y_escribir(ws, f"A{r}:F{r}", firmante,
+
+        merge_y_escribir(ws, f"A{r}:Q{r}", firmante,
                          font=self.dna.font_partida(),
                          alignment=self.dna.align_center())
         r += 1
-        merge_y_escribir(ws, f"A{r}:F{r}", cargo_firmante,
+        merge_y_escribir(ws, f"A{r}:Q{r}", cargo_firmante,
                          font=self.dna.font_subtitulo_fallback(),
                          alignment=self.dna.align_center())
         r += 2
 
-        # Insertar Pie de pagina.png ajustado al ancho de la tabla (columnas A-F)
         try:
             footer_path = self.dna.FOOTER_PATH
             if os.path.exists(footer_path):
                 img_footer = XLImage(footer_path)
-                # Escalar al ancho aproximado de 6 columnas (~1300px)
                 img_footer.width = 750
                 img_footer.height = self.dna.FOOTER_ALTO
                 ws.add_image(img_footer, f"A{r}")

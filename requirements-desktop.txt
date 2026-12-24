@@ -1,0 +1,7 @@
+# Dependencias del cliente de escritorio PySide6 (Fase 4)
+# Instalar sobre el venv existente:
+#     pip install -r requirements.txt -r requirements-desktop.txt
+
+PySide6>=6.7
+pytest>=8.0
+pytest-qt>=4.4

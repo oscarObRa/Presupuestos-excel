@@ -131,33 +131,39 @@ Presupuestos-excel/
 ├─ .env.example             # Plantilla de variables de entorno (IA y rutas)
 ├─ presupuestar.py          # CLI (línea de comandos)
 ├─ app.py                   # Interfaz web (Streamlit)
+├─ desktop_app.py           # Cliente de escritorio base (PySide6, Fase 4)
 ├─ generar_plantilla.py     # Genera plantillas/machote.xlsx
 ├─ plantilla_presupuesto.py # Generador alternativo de plantilla OMA (referencia)
 ├─ instalar.bat              # Instalación inicial (venv + deps + plantilla)
 ├─ iniciar_streamlit.bat     # Abre la interfaz web
+├─ iniciar_desktop.bat       # Abre el cliente de escritorio PySide6
 ├─ presupuestar.bat          # Abre la CLI
 ├─ config.yaml               # Configuración general
-├─ requirements.txt          # Dependencias Python
+├─ requirements.txt          # Dependencias Python (CLI + Streamlit)
+├─ requirements-desktop.txt  # Dependencias extra para el cliente PySide6
 ├─ src/
-│  ├─ estilos.py             # Colores, fuentes, bordes
-│  ├─ visual_dna/            # Tokens visuales (DNA) de la marca
-│  ├─ indexador.py           # Índice de búsqueda sobre el catálogo (JSON/SQLite)
+│  ├─ estilos.py             # Colores, fuentes, bordes y sanitización Excel
+│  ├─ visual_dna/            # Tokens visuales (DNA) de la marca (retícula A:Q)
+│  ├─ indexador.py           # Índice local para scripts de diagnóstico
 │  ├─ lector_entrada.py      # Lee el .xlsx de entrada (partidas/subpartidas)
-│  ├─ costeo_client.py       # Cliente del repo de costos (Nivel 1 / Nivel 3)
+│  ├─ costeo_client.py       # Cliente del repo de costos (BD viva / Nivel 1-3)
 │  ├─ normalizacion.py       # Canonicaliza texto y expande consultas de búsqueda
-│  ├─ especificacion.py      # Dimensiones numéricas y limpieza de especificaciones
+│  ├─ especificacion.py      # Dimensiones numéricas y nomenclatura de proyecto
 │  ├─ matcher.py             # Emparejamiento exacto / oficial / fuzzy + expansión
 │  ├─ llm.py                 # IA en dos etapas: expansión de consultas y selección
-│  ├─ apu_db.py              # APUs desde la BD canónica de costos (read-only)
+│  ├─ apu_db.py              # APUs y composición de cuadrillas (BD canónica ro)
 │  ├─ apu_source.py          # Fallback: APUs desde las matrices .xlsx (no contractual)
-│  ├─ constructor.py         # Construye el .xlsx (Presupuesto, APU, Portada...)
+│  ├─ apu_headless_client.py # Cliente subproceso + JSON hacia PU_LAB (Apu)
+│  ├─ staging_client.py      # Bandeja staging SQL (costos_staging.db, Fase 2)
+│  ├─ constructor.py         # Construye el .xlsx (Portada A:Q, Presupuesto, APU...)
 │  ├─ workbench.py           # Sesión de revisión: correcciones + vista previa del libro
 │  ├─ sesion_service.py      # Capa de servicios UI-agnóstica (análisis, IA, exportación)
-│  ├─ local_data.py          # Aprendizaje local (aliases, conceptos y precios locales)
+│  ├─ ui_qt/                 # Vistas, modelos y workers PySide6 (Fase 4)
+│  ├─ local_data.py          # Aprendizaje local (aliases por spec, locales, precios)
 │  ├─ retorno_costeo.py      # Propuestas JSON hacia la base general (borrador local)
 │  ├─ validador.py           # Validación de integridad del libro generado
 │  ├─ formulas.py            # Helpers para fórmulas Excel
-│  └─ pdf_export.py          # Exporta Presupuesto + APUs a PDF
+│  └─ pdf_export.py          # Exporta Portada + Presupuesto + APUs a PDF
 ├─ plantillas/
 │  └─ machote.xlsx           # Plantilla base (FASAR + Variables)
 ├─ cache/                    # Índice local de matrices (NO se versiona; se regenera)
@@ -208,6 +214,19 @@ El Excel/PDF es la salida final; las correcciones viven en la sesión de la app 
 nunca modifican el resultado original del matcher.
 
 O simplemente haz doble clic en **`iniciar_streamlit.bat`**.
+
+### Cliente de escritorio (PySide6, Fase 4)
+
+```bat
+venv\Scripts\Activate.ps1
+pip install -r requirements-desktop.txt
+python desktop_app.py
+```
+
+O haz doble clic en **`iniciar_desktop.bat`**. Consume la misma capa
+`src/sesion_service.py` y `src/workbench.py` con workers en segundo plano
+(`QThread`), tablas Qt nativas y 5 pestañas (`Revisión`, `Presupuesto`, `APU`,
+`Validación` y `Staging SQL`).
 
 ### Línea de comandos (CLI)
 
@@ -581,14 +600,20 @@ Si el libro tiene errores, además se guarda una copia como
 
 ## Plan futuro: Apu, staging SQL y migración a PySide6
 
-**Estado (2026-12-23):**
+**Estado (2026-12-24):**
 - **Fase 1 — HECHO en PU_LAB:** contrato CLI local v1.0 (`apu_headless`) —
   `C:\Pontem_dev\PU_LAB\src\apu_headless.py`,
   `C:\Pontem_dev\PU_LAB\docs\CONTRATO_CLI_APU.md` y wrapper `apu_headless.bat`.
-- **Fase 3 — EN CURSO:** cliente local en este repo
-  (`src/apu_headless_client.py`) y botón **“Completar con Apu”** en la pestaña
-  Revisión del Streamlit actual.
-- **Fase 2 (staging SQL)** y **Fase 4 (PySide6)** pendientes.
+- **Fase 2 — HECHO en Presupuestos-excel (pendiente importador en `costeo` y `promover-staging` en `PU_LAB`):**
+  cliente seguro `src/staging_client.py` (`PONTEM_STAGING_DB`, tabla `propuesta_costeo`,
+  guardrail que impide escribir en `costos_canonico.db`), integración en
+  `src/sesion_service.py` y botón de promoción en `app.py` (solo borradores `aprobado`).
+- **Fase 3 — HECHO en Presupuestos-excel:** cliente local
+  (`src/apu_headless_client.py`), botón **“Completar con Apu”** en `app.py` y
+  suite E2E autocontenida (`tests/test_e2e_presupuesto.py`).
+- **Fase 4 — BASE IMPLEMENTADA:** cliente de escritorio PySide6
+  (`desktop_app.py`, `src/ui_qt/`, `requirements-desktop.txt`, `iniciar_desktop.bat`)
+  sobre `src/sesion_service.py`, listo para instalarse con `pip install -r requirements-desktop.txt`.
 
 La secuencia es deliberada: **no se migra el frontend hasta que Apu esté
 integrado y el flujo completo esté validado**. Streamlit se queda como

@@ -206,7 +206,9 @@ def test_detecta_tabla_portada_descuadrada():
             check(False, "no se encontró ningún concepto en la Portada")
             wb.close()
             return
-        ws.cell(row=fila, column=4).value = 999999
+        # Retícula A:Q coloca Cantidad en col 13 (M); formato legacy en col 4 (D)
+        col_cant = 13 if str(ws.cell(row=fila, column=15).value or "").startswith("=M") else 4
+        ws.cell(row=fila, column=col_cant).value = 999999
         wb.save(ruta)
         wb.close()
         rep = validar_libro(str(ruta), recalcular=True)

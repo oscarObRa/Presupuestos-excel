@@ -516,6 +516,20 @@ def promover(
     return invocar("promover", args, timeout=timeout)
 
 
+def promover_staging(
+    borrador_codigo: str,
+    aprobado_por: str = "USUARIO",
+    staging_db: Optional[str] = None,
+    *,
+    timeout: Optional[float] = 180,
+) -> dict[str, Any]:
+    """Promoción controlada a `costos_staging.db` (Fase 2; nunca toca canónica)."""
+    args = ["--borrador", borrador_codigo, "--aprobado-por", aprobado_por]
+    if staging_db:
+        args += ["--staging-db", str(staging_db)]
+    return invocar("promover-staging", args, timeout=timeout)
+
+
 def mensaje_error(envelope: Optional[dict[str, Any]]) -> str:
     """Resumen legible de `errores[]` de un sobre `ok=false`."""
     if not isinstance(envelope, dict):

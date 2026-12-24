@@ -160,6 +160,7 @@ class CanonicoProvider:
         # concepto (N+1) deja la app minutos en cada rerun. Se cargan una vez.
         self._conceptos_cache: Optional[dict[str, dict]] = None
         self._lineas_cache: Optional[dict[int, list[dict]]] = None
+        self._cuadrillas_cache: Optional[dict[str, list[dict]]] = None
 
     # -- conexión (por consulta: thread-safe en Streamlit y sin locks: B-36) --
     def _abrir(self) -> sqlite3.Connection:
@@ -250,6 +251,53 @@ class CanonicoProvider:
             return None
         con = self._cargar_conceptos().get(str(clave))
         return dict(con) if con is not None else None
+
+    def _cargar_cuadrillas_detalle(self) -> dict[str, list[dict]]:
+        """Lee la vista pública `v_cuadrilla_detalle` en modo read-only (B-14).
+
+        Si la vista aún no existe en la BD canónica, devuelve `{}` sin fallar
+        (el constructor cae al fallback de tasa consolidada).
+        """
+        if self._cuadrillas_cache is not None:
+            return self._cuadrillas_cache
+        cache: dict[str, list[dict]] = {}
+        if self.disponible:
+            try:
+                with closing(self._abrir()) as conn:
+                    rows = conn.execute("SELECT * FROM v_cuadrilla_detalle").fetchall()
+                for row in rows:
+                    d = dict(row)
+                    clave = str(
+                        d.get("cuadrilla_clave") or d.get("clave_cuadrilla")
+                        or d.get("clave") or ""
+                    ).strip()
+                    categoria = str(
+                        d.get("categoria") or d.get("categoria_nombre")
+                        or d.get("descripcion_categoria") or ""
+                    ).strip()
+                    cantidad = d.get("cantidad")
+                    if not clave or not categoria or cantidad is None:
+                        continue
+                    try:
+                        cant_f = float(cantidad)
+                    except (TypeError, ValueError):
+                        continue
+                    if cant_f <= 0:
+                        continue
+                    cache.setdefault(clave, []).append({
+                        "categoria": categoria,
+                        "cantidad": cant_f,
+                    })
+            except Exception:
+                cache = {}
+        self._cuadrillas_cache = cache
+        return cache
+
+    def cuadrilla_detalle(self, clave: str) -> list[dict]:
+        """Composición (categoría + cantidad) de una cuadrilla si está publicada (B-14)."""
+        if not self.disponible or not clave:
+            return []
+        return [dict(x) for x in self._cargar_cuadrillas_detalle().get(str(clave).strip(), ())]
 
     def lineas_de(self, apu_id: int) -> list[dict]:
         """Matriz APU valuada (v_apu_linea_costo)."""
@@ -387,6 +435,10 @@ class ProveedorAPU:
 
     def concepto(self, clave: str) -> Optional[dict]:
         return self.canonico.concepto(clave)
+
+    def cuadrilla_detalle(self, clave: str) -> list[dict]:
+        """Composición de cuadrilla desde la vista pública `v_cuadrilla_detalle` (B-14)."""
+        return self.canonico.cuadrilla_detalle(clave) if self.canonico.disponible else []
 
     def apu_de(self, clave: str, paquete: Optional[str] = None) -> Optional[dict]:
         oficial = self.canonico.concepto(clave) if self.canonico.disponible else None

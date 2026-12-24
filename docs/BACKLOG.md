@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-24 (B-27 y B-40 cerrados; P0/P1/P2 del repo al día)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-24 (B-08, B-09, B-14, Staging SQL, Portada A:Q, E2E y cliente PySide6 base cerrados en este repo)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -51,13 +51,13 @@ la especificación funcional o aquí, no existe.
 | B-05 | Actualizar la documentación (spec + consumo) | `HECHO` | `docs/especificacion-funcional.md` v2.0, `docs/consumo-costos.md` |
 | B-06 | Limpiar scripts obsoletos de la raíz | `HECHO` | commit `b0912da` |
 | B-07 | Scripts sueltos en `tests/` con rutas absolutas | `HECHO` | commit `b0912da` |
-| B-08 | `src/indexador.py`: solo lo usan scripts de prueba | `PENDIENTE` | decidir si se mueve |
-| B-09 | Descartes silenciosos en `src/apu_source.py` | `PENDIENTE` | medido: 0.03 %, no material |
+| B-08 | `src/indexador.py`: solo lo usan scripts de prueba | `HECHO` | decisión documentada 2026-12-24: 11 scripts de `scripts/diagnostico/codigo/` lo importan; se conserva como utilidad de diagnóstico |
+| B-09 | Descartes silenciosos en `src/apu_source.py` | `HECHO` | implementado 2026-12-24: contador `descartadas_sin_seccion` en `parsear_hoja`, `parsear_archivo` y `MatricesProvider.stats()` |
 | B-10 | Purgar objetos no referenciados en GitHub | `PENDIENTE` | ver §5 (riesgos) |
 | B-11 | Commitear el requerimiento en el repo de costeos | `HECHO` | commiteado en costeo (`5edec58`), verificado 2026-12-03 |
 | B-12 | **Bidireccionalidad: devolver cambios a costeo** | `PENDIENTE` | diseño cerrado en `b0912da`; requiere R-6..R-8 (ver §3) |
 | B-13 | Exportador de propuestas (`src/retorno_costeo.py`) | `HECHO` | sesión + lector del .xlsx + CLI `--exportar-propuesta` (2026-12-03); ver §3 |
-| B-14 | Consumir la composición de cuadrillas de la canónica | `PENDIENTE` | depende de R-9 (ver §3) |
+| B-14 | Consumir la composición de cuadrillas de la canónica | `HECHO` | implementado 2026-12-24 en consumidor (`apu_db.cuadrilla_detalle` + `constructor.escribir_cuadrillas` con `VLOOKUP` vivo + fallback seguro); R-9 sigue en costeo para snapshot legacy |
 | B-15 | **Workbench de revisión en la app (Fase 1)** | `HECHO` | rama `feature/workbench-revision`; ver §2 |
 | B-16 | **Cola de revisión con progreso: lo aceptado deja de estorbar** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
 | B-17 | **Claridad del alcance de la IA (propuestos vs pendientes vs tope 200)** | `HECHO` | implementado 2026-12-01; tests en verde; ver §3 |
@@ -84,6 +84,10 @@ la especificación funcional o aquí, no existe.
 | B-38 | **[P1] Sanitizar inyección de fórmulas Excel en textos libres** | `HECHO` | implementado 2026-12-24; `sanitizar_texto_excel` en `estilos.py`/`constructor.py`; tests en verde; ver §3 |
 | B-39 | **[P1] Alinear README/CLI/CI y crear `.env.example` + `AGENTS.md`** | `HECHO` | implementado 2026-12-24; `.env.example`, `AGENTS.md`, `README.md`, `presupuestar.py`, `ci.yml`; ver §3 |
 | B-40 | **[P2] Desacoplar `app.py` a capa de servicios antes de migrar a PySide6** | `HECHO` | implementado 2026-12-24; `src/sesion_service.py` + `test_sesion_service.py` + `app.py` delgado; ver §3 |
+| B-41 | **[Fase 2] Cliente staging SQL (`costos_staging.db`) en Presupuestos** | `HECHO` | implementado 2026-12-24; `src/staging_client.py`, `promover_staging` en `apu_headless_client.py`, `sesion_service`, botón en `app.py`, `test_staging_client.py`; falta `promover-staging` en `PU_LAB` e importador en `costeo` |
+| B-42 | **[Calidad] Suite E2E autocontenida del flujo completo** | `HECHO` | implementado 2026-12-24; `tests/test_e2e_presupuesto.py` registrado en `tests/run_all.py` |
+| B-43 | **[Diseño] Alinear `Portada` a retícula 17 cols `A:Q` (`docs/ADN_ICEL.md`)** | `HECHO` | implementado 2026-12-24; `constructor.escribir_portada`, `validador.py`, `PLAN_WORKBENCH.md` retirado |
+| B-44 | **[Fase 4] Cliente de escritorio PySide6 base sobre `sesion_service.py`** | `HECHO` | implementado 2026-12-24; `desktop_app.py`, `src/ui_qt/`, `requirements-desktop.txt`, `iniciar_desktop.bat`, `tests/test_ui_qt.py` |
 
 ---
 
@@ -206,20 +210,19 @@ movimiento. No son un contrato.
 
 Se añadieron `tests/README.md` y `scripts/diagnostico/README.md`.
 
-### B-08 · `src/indexador.py` — `PENDIENTE`
+### B-08 · `src/indexador.py` — `HECHO`
 
-Solo lo usan scripts de diagnóstico (`scripts/diagnostico/codigo/diag_top.py`,
-`debug_scoring.py`, etc.); el flujo de producción usa `src/costeo_client.py`.
-Decidir: moverlo a `scripts/diagnostico/` o dejarlo con la nota que ya tiene
-en el docstring ("queda como índice local para los scripts de prueba y
-diagnóstico").
+Se auditó su uso en el repo (2026-12-24): **11 scripts** en
+`scripts/diagnostico/codigo/` importan `from src.indexador import ...`. Se
+conserva `src/indexador.py` en su ruta actual con su docstring de utilidad de
+diagnóstico para no romper herramientas existentes; el flujo de producción usa
+`src/costeo_client.py`.
 
-### B-09 · Descartes silenciosos en `src/apu_source.py` — `PENDIENTE` (bajo)
+### B-09 · Descartes silenciosos en `src/apu_source.py` — `HECHO`
 
-`src/apu_source.py:199-201` descarta una línea cuando el encabezado de sección
-no se reconoce, **sin avisar**. Medido sobre las 428 matrices reales: **20
-líneas de 65,745 (0.03 %)**. No es material, pero instrumentar un contador
-evita que el número crezca sin que nadie lo note.
+Instrumentado (2026-12-24): `parsear_hoja`, `parsear_archivo` y
+`MatricesProvider.stats()` ahora registran el contador `descartadas_sin_seccion`
+para hacer visibles las filas ignoradas por falta de encabezado de sección.
 
 ### B-12 · Bidireccionalidad: devolver cambios al repo de costeos — `PENDIENTE`
 
@@ -338,15 +341,17 @@ Limitaciones conocidas (documentadas a propósito):
   Excel/LibreOffice recalculó y guardó el archivo; si no, se usan los valores
   literales (Insumos, Cuadrillas y la trazabilidad de precio de `Revision`).
 
-### B-14 · Consumir la composición de cuadrillas de la canónica — `PENDIENTE`
+### B-14 · Consumir la composición de cuadrillas de la canónica — `HECHO`
 
-Hoy `src/constructor.py` arma la hoja `Cuadrillas` desde la **tasa consolidada**
-de la línea de APU (`src/constructor.py:316-370`), no desde
-`v_cuadrilla_detalle` / `v_cuadrilla_costo_jornal`. Con la BD viva ya poblada
-(363 integrantes, 33 categorías) se puede poblar la hoja con la composición real
-(categoría y cantidad por integrante) en vez de una tasa opaca, y con eso el
-`$/Jornal` deja de ser una caja negra. Depende de **R-9** (publicar esa
-información).
+Implementado (2026-12-24): `src/apu_db.py` agrega `cuadrilla_detalle(clave)`
+(solo lectura sobre `v_cuadrilla_detalle`, caché en memoria, retorno vacío
+seguro si la vista no existe) y `src/constructor.py::escribir_cuadrillas`
+escribe `Cant. 1..3`, `Categoría 1..3` y fórmula `VLOOKUP` viva contra
+`Calculo_categoria!A5:A50` cuando todas las categorías existen en la plantilla;
+en caso contrario cae con seguridad a la tasa consolidada `$/Jornal` anotando
+la composición parcial en notas. Verificado con `test_composicion_real_cuadrillas_b14`
+y `test_e2e_presupuesto.py`. **R-9** sigue abierto en `costeo` únicamente para
+quien consuma snapshots legacy.
 
 ### B-16 · Cola de revisión con progreso: lo aceptado deja de estorbar — `HECHO`
 

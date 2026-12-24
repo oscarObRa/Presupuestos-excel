@@ -340,17 +340,23 @@ def _check_categorias(wb) -> list[str]:
     return errores
 
 
-def _hoja_apu_por_id(wb, id_entrada: str) -> Optional[str]:
+def _hoja_apu_por_id(
+    wb, id_entrada: str, excluir: Optional[set[str]] = None
+) -> Optional[str]:
     """Hoja APU que corresponde a un id de entrada.
 
     El encabezado C1 de cada hoja APU guarda el id de entrada (ej. CIM-02),
     asi que se puede localizar aunque el PU del Presupuesto sea un valor
-    (PU oficial del catalogo) y no una referencia a la hoja.
+    (PU oficial del catalogo) y no una referencia a la hoja. `excluir` evita
+    colisiones cuando dos filas comparten `id_entrada` (B-32).
     """
     if not id_entrada:
         return None
     objetivo = str(id_entrada).strip()
+    excluir = excluir or set()
     for nombre in _hojas_apu(wb):
+        if nombre in excluir:
+            continue
         v = wb[nombre].cell(row=1, column=3).value
         if isinstance(v, str) and v.strip() == objetivo:
             return nombre
@@ -363,18 +369,31 @@ def _check_unidades(wb) -> list[str]:
     # 4a. Presupuesto vs hoja APU referenciada
     if "Presupuesto" in wb.sheetnames:
         ws = wb["Presupuesto"]
-        for r in _filas_concepto_presupuesto(ws):
-            uni_pres = ws.cell(row=r, column=5).value
+        filas_pres = _filas_concepto_presupuesto(ws)
+        # Reservar primero las hojas ya enlazadas explícitamente por fórmula
+        # para no asociarlas por error a otra fila con mismo id_entrada (B-32).
+        hojas_por_fila: dict[int, str] = {}
+        hojas_usadas: set[str] = set()
+        for r in filas_pres:
             pu = ws.cell(row=r, column=6).value
-            hoja_apu = None
             if _es_formula(pu):
-                m = re.search(r"'([^']+)'!\$?[A-Z]{1,2}\$?\d+", pu)
+                m = re.search(r"(?:'([^']+)'|([A-Za-z0-9_.\-]+))!\$?[A-Z]{1,2}\$?\d+", pu)
                 if m:
-                    hoja_apu = m.group(1)
-            else:
-                # PU oficial (valor): la hoja APU se localiza por el id de
-                # entrada de la fila (columna A)
-                hoja_apu = _hoja_apu_por_id(wb, ws.cell(row=r, column=1).value)
+                    hoja = m.group(1) or m.group(2)
+                    if hoja in wb.sheetnames:
+                        hojas_por_fila[r] = hoja
+                        hojas_usadas.add(hoja)
+
+        for r in filas_pres:
+            uni_pres = ws.cell(row=r, column=5).value
+            hoja_apu = hojas_por_fila.get(r)
+            if hoja_apu is None:
+                # PU oficial (valor): localizar hoja APU libre por id_entrada
+                hoja_apu = _hoja_apu_por_id(
+                    wb, ws.cell(row=r, column=1).value, excluir=hojas_usadas
+                )
+                if hoja_apu:
+                    hojas_usadas.add(hoja_apu)
             if not hoja_apu or hoja_apu not in wb.sheetnames:
                 continue
             uni_apu = wb[hoja_apu].cell(row=2, column=2).value
@@ -652,7 +671,10 @@ def _check_totales_valores(wb, valores: Optional[dict]) -> tuple[list[str], list
                 fila_total = r
                 break
         if fila_total:
-            v_total = v_port.get(f"F{fila_total}")
+            # Retícula A:Q escribe el Total en col O (15); formato legacy en col F (6)
+            v_total = v_port.get(f"O{fila_total}")
+            if v_total is None:
+                v_total = v_port.get(f"F{fila_total}")
             if isinstance(v_total, (int, float)) and abs(float(v_total) - vals["gran"]) > 0.01:
                 errores.append(
                     f"El Total de la Portada (${float(v_total):,.2f}) no coincide con "
@@ -665,10 +687,14 @@ def _check_totales_valores(wb, valores: Optional[dict]) -> tuple[list[str], list
             etiqueta = ws_p.cell(row=r, column=1).value
             if not isinstance(etiqueta, str) or not etiqueta.strip():
                 continue
-            formula = ws_p.cell(row=r, column=6).value
-            if not (isinstance(formula, str) and formula.startswith("=D")):
+            f_o = ws_p.cell(row=r, column=15).value
+            f_f = ws_p.cell(row=r, column=6).value
+            if isinstance(f_o, str) and f_o.startswith("=M"):
+                valor = v_port.get(f"O{r}")
+            elif isinstance(f_f, str) and f_f.startswith("=D"):
+                valor = v_port.get(f"F{r}")
+            else:
                 continue
-            valor = v_port.get(f"F{r}")
             if isinstance(valor, (int, float)):
                 suma_portada += float(valor)
                 filas_concepto += 1

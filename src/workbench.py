@@ -123,6 +123,9 @@ def _aplicar_una(res: dict, corr: dict, cliente=None, apu_provider=None) -> None
     if not corr:
         return
 
+    estado_inicial = res.get("estado")
+    clave_explicita = bool(str(corr.get("clave") or "").strip())
+
     # 1) Clave elegida (candidato o captura manual)
     if "clave" in corr and corr.get("clave") is not None:
         clave = str(corr.get("clave") or "").strip()
@@ -179,8 +182,16 @@ def _aplicar_una(res: dict, corr: dict, cliente=None, apu_provider=None) -> None
         except (TypeError, ValueError):
             pass
 
-    # 5) Concepto manual: sin clave de catálogo pero con precio capturado
-    if res.get("estado") == "manual" and not str(res.get("clave_sugerida") or "").strip():
+    # 5) Concepto manual: si provenía de sin_match y el usuario no asignó una
+    # clave del catálogo, descartar el candidato rechazado (< 35 %) para no
+    # heredar su clave/descripción en el presupuesto.
+    if res.get("estado") == "manual" and estado_inicial == "sin_match" and not clave_explicita:
+        res["clave_sugerida"] = "MANUAL"
+        if not (corr.get("descripcion") is not None and str(corr["descripcion"]).strip()):
+            res["descripcion_sugerida"] = ""
+        if not (corr.get("unidad") is not None and str(corr["unidad"]).strip()):
+            res["unidad_sugerida"] = ""
+    elif res.get("estado") == "manual" and not str(res.get("clave_sugerida") or "").strip():
         res["clave_sugerida"] = "MANUAL"
 
     if corr.get("nota"):
