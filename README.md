@@ -136,16 +136,20 @@ Presupuestos-excel/
 ├─ requirements.txt          # Dependencias Python
 ├─ src/
 │  ├─ estilos.py             # Colores, fuentes, bordes
-│  ├─ visual_dna.py          # Tokens visuales (DNA) de la marca
+│  ├─ visual_dna/            # Tokens visuales (DNA) de la marca
 │  ├─ indexador.py           # Índice de búsqueda sobre el catálogo (JSON/SQLite)
 │  ├─ lector_entrada.py      # Lee el .xlsx de entrada (partidas/subpartidas)
 │  ├─ costeo_client.py       # Cliente del repo de costos (Nivel 1 / Nivel 3)
-│  ├─ matcher.py             # Emparejamiento exacto / oficial / fuzzy
-│  ├─ llm.py                 # Sugerencias con IA (DeepSeek / OpenRouter)
+│  ├─ normalizacion.py       # Canonicaliza texto y expande consultas de búsqueda
+│  ├─ especificacion.py      # Dimensiones numéricas y limpieza de especificaciones
+│  ├─ matcher.py             # Emparejamiento exacto / oficial / fuzzy + expansión
+│  ├─ llm.py                 # IA en dos etapas: expansión de consultas y selección
 │  ├─ apu_db.py              # APUs desde la BD canónica de costos (read-only)
 │  ├─ apu_source.py          # Fallback: APUs desde las matrices .xlsx (no contractual)
 │  ├─ constructor.py         # Construye el .xlsx (Presupuesto, APU, Portada...)
 │  ├─ workbench.py           # Sesión de revisión: correcciones + vista previa del libro
+│  ├─ local_data.py          # Aprendizaje local (aliases, conceptos y precios locales)
+│  ├─ retorno_costeo.py      # Propuestas JSON hacia la base general (borrador local)
 │  ├─ validador.py           # Validación de integridad del libro generado
 │  ├─ formulas.py            # Helpers para fórmulas Excel
 │  └─ pdf_export.py          # Exporta Presupuesto + APUs a PDF
@@ -276,12 +280,17 @@ Devuelve 0 si el libro no tiene errores y 1 si tiene alguno.
 python presupuestar.py
 ```
 
-El archivo de entrada `.xlsx` puede tener dos formatos:
+El archivo de entrada `.xlsx` puede tener dos formatos (las columnas pueden venir en cualquier orden siempre que los nombres sean los mismos):
 
 **Formato A — columnas con partida explícita** (`id | partida | concepto | unidad | cantidad`)
 
-**Formato B — partidas incrustadas como filas** (`id | concepto | unidad | cantidad`),
-donde las filas cuyo `id` empieza con `PARTIDA` o `SUBPARTIDA` agrupan los conceptos siguientes:
+**Formato B — partidas incrustadas como filas** (`id | concepto | unidad | cantidad`).
+Las filas de encabezado agrupan los conceptos siguientes y nunca se toman como conceptos:
+- empiezan con `PARTIDA` o `SUBPARTIDA` en la columna `id`, **o**
+- tienen texto en `id`, `partida` o `concepto` pero no tienen unidad ni cantidad (p. ej. `1.1 | PRELIMINARES | |`), **o**
+- vienen en la columna `partida` como encabezado o celda combinada (el valor se propaga a las filas del grupo).
+
+Los códigos jerárquicos (`1.1`, `1.1.1`) se tratan como subpartida; `1.0` como partida de primer nivel. Las columnas vacías tipo `Unnamed` se descartan y una columna extra con datos se rechaza.
 
 ```
 ID                              | Concepto              | Unidad | Cantidad
@@ -376,8 +385,11 @@ Variables de entorno:
 1. **Descubre el repo de costeo** entre carpetas hermanas y usa su BD viva.
    Excluye la propia carpeta. La app muestra la fuente en la barra lateral
    (`Catálogo vivo (BD canónica) · 6,693 APUs · 20,396 conceptos`).
-2. Cada concepto de entrada se **re-rankea** con: normalización, stopwords,
-   filtro/penalización por unidad y cobertura ponderada por rareza (IDF).
+2. Cada concepto de entrada se **re-rankea** con: normalización canónica
+   (`block`→`bloque`, `cms`→`cm`, `f'c`→`fc`, `pzas`→`pza`), variantes de
+   consulta deterministas (incluido quitar medidas sueltas), stopwords,
+   filtro/penalización por unidad, dimensiones numéricas y cobertura ponderada
+   por rareza (IDF).
 3. Resultado por concepto (regla **fija**, B-23):
    - **confirmado** — score **≥ 75**. Precio tomado del catálogo.
    - **dudoso** — score entre **35 y 75**. Precio del catálogo pero **revisar**; se prefiere el mejor ≥ 65 antes de bajar más.
@@ -413,7 +425,16 @@ En **ambos** modos la diferencia queda a la vista:
 
 ### IA para conceptos dudosos (opcional)
 
-El matching automático no siempre acierta en descripciones libres. Con IA, el script manda un **prompt** (concepto + mejores candidatos del catálogo) al modelo, que devuelve **JSON** con la clave que mejor corresponde. No es un chat interactivo: es automático.
+El matching automático no siempre acierta en descripciones libres. Con IA, el
+flujo es automático y en **dos etapas** (no es un chat interactivo):
+
+1. **Expansión de consultas (recall):** el modelo recibe el concepto y propone
+   varias consultas de búsqueda y equivalencias técnicas; **no elige claves ni
+   precios**. Se combinan con variantes deterministas (texto original,
+   canonicalizado y sin medidas sueltas) y se consultan contra el matcher/BD.
+2. **Selección estricta:** con los candidatos recuperados de la BD, el modelo
+   elige solo entre ellos y devuelve clave, confianza, motivo, alternativas y
+   ajustes sugeridos. Nunca inventa claves (se valida antes de aplicar).
 
 **Proveedores** (ambos OpenAI-compatibles):
 
@@ -436,11 +457,11 @@ LLM_MODEL=deepseek-chat
 DEEPSEEK_API_KEY=sk-...
 ```
 
-**Uso:** al ejecutar la CLI o la app, cuando hay conceptos dudosos/sin match aparece la opción de usar IA. Las sugerencias se escriben en la hoja **`Revisión`** (columnas `Clave IA`, `Confianza IA`, `Motivo IA`). Si `auto_aplicar: true` en `config.yaml`, la clave elegida se usa en el presupuesto con estado `confirmado_ia`.
+**Uso:** al ejecutar la CLI o la app, cuando hay conceptos dudosos/sin match aparece la opción de usar IA. Las sugerencias se escriben en la hoja **`Revisión`** (columnas `Clave IA`, `Confianza IA`, `Motivo IA`, `Alternativas IA` y `Ajustes IA`). Si `auto_aplicar: true` en `config.yaml`, la clave elegida se usa en el presupuesto con estado `confirmado_ia`.
 
-- La IA **solo puede elegir entre los candidatos del catálogo**; nunca inventa claves (se valida antes de aplicar).
+- La IA **solo puede elegir entre los candidatos recuperados del catálogo**; nunca inventa claves (se valida antes de aplicar).
 - Sin llave configurada, todo funciona igual: los dudosos quedan para revisión manual.
-- Parámetros en `config.yaml` → sección `llm` (`lote`, `max_items`, `max_candidatos`, `auto_aplicar`, `temperature`).
+- Parámetros en `config.yaml` → sección `llm` (`lote`, `max_items`, `max_candidatos`, `expansion`, `max_consultas`, `auto_aplicar`, `temperature`).
 
 ### Salida
 
@@ -495,8 +516,10 @@ Validando libro...                        ✓ 0 errores, 0 advertencias
 
 - Solo se invoca si el usuario lo activa. Trabaja sobre **todo** lo que quedó
   debajo de 75 %, no solo sobre los `sin_match`.
-- Recibe la descripción de entrada y los mejores candidatos del catálogo.
-- Devuelve una clave con justificación corta; nunca inventa claves ni escribe fuera de `Revisión`.
+- Primero propone consultas de búsqueda (expansión) y luego elige solo entre
+  los candidatos recuperados del catálogo; nunca inventa claves ni escribe
+  fuera de `Revisión`.
+- Devuelve la clave, confianza, motivo, alternativas y ajustes sugeridos.
 - **Piso de confianza fijo en 60 %** (B-23): ≥ 75 % se aplica como
   `confirmado_ia`; 60–75 % se aplica pero la fila queda `dudoso`; < 60 % se
   descarta. El 60 % no se configura.
