@@ -68,8 +68,38 @@ def ruta_headless() -> Path:
     return ruta_lab() / "src" / "apu_headless.py"
 
 
-def python_ejecutable() -> str:
-    return os.environ.get("PONTEM_APU_PYTHON") or sys.executable
+def _en_directorio(ruta: Path, base: Path) -> bool:
+    try:
+        ruta.resolve().relative_to(base.resolve())
+        return True
+    except Exception:
+        return False
+
+
+def python_ejecutable(script: Optional[Path] = None) -> str:
+    """Resuelve el intérprete Python para ejecutar `apu_headless` (B-35).
+
+    Prioridad:
+    1. Variable explícita `PONTEM_APU_PYTHON`.
+    2. `venv` / `.venv` propio de `PU_LAB` cuando el script vive dentro de
+       `PU_LAB` (evita importar dependencias de PU_LAB con el venv de este repo).
+    3. `sys.executable` como respaldo.
+    """
+    env = os.environ.get("PONTEM_APU_PYTHON")
+    if env:
+        return env
+    lab = ruta_lab()
+    target = script or ruta_headless()
+    if lab.is_dir() and _en_directorio(target, lab):
+        for cand in (
+            lab / "venv" / "Scripts" / "python.exe",
+            lab / ".venv" / "Scripts" / "python.exe",
+            lab / "venv" / "bin" / "python",
+            lab / ".venv" / "bin" / "python",
+        ):
+            if cand.is_file():
+                return str(cand)
+    return sys.executable
 
 
 def _timeout(valor: Optional[float]) -> float:
@@ -81,19 +111,40 @@ def _timeout(valor: Optional[float]) -> float:
         return DEFAULT_TIMEOUT
 
 
+def _es_wrapper_shell(script: Path) -> bool:
+    return script.suffix.lower() in (".bat", ".cmd")
+
+
 def _comando_base(script: Path) -> tuple[list[str], Path]:
-    if script.suffix.lower() in (".bat", ".cmd"):
+    if _es_wrapper_shell(script):
         return [str(script)], script.parent
     lab = ruta_lab()
     cwd = lab if lab.is_dir() else script.parent.parent
-    return [python_ejecutable(), str(script)], cwd
+    return [python_ejecutable(script), str(script)], cwd
+
+
+def _usar_request_file(textos: Sequence[Optional[str]]) -> bool:
+    """True si conviene pasar el payload vía `--request-file` (B-35).
+
+    Evita interpretación de metacaracteres (`&`, `|`, `%VAR%`, `>`) cuando
+    `PONTEM_APU_HEADLESS` apunta a un `.bat`/`.cmd` y el límite de 8,191 chars
+    en la línea de comandos de Windows.
+    """
+    if _es_wrapper_shell(ruta_headless()):
+        return True
+    total = sum(len(str(t or "")) for t in textos)
+    return total > 4000
 
 
 def _parsear_salida(stdout: str, stderr: str = "") -> dict[str, Any]:
     texto = (stdout or "").lstrip("\ufeff").strip()
     if not texto:
+        detalle = ""
+        if stderr and stderr.strip():
+            ultima = stderr.strip().splitlines()[-1].strip()
+            detalle = f" ({ultima[:240]})"
         raise ApuHeadlessError(
-            "apu_headless no devolvio JSON en stdout",
+            f"apu_headless no devolvio JSON en stdout{detalle}",
             stderr=stderr,
         )
     try:
@@ -224,6 +275,17 @@ def generar(
     *,
     timeout: Optional[float] = None,
 ) -> dict[str, Any]:
+    if _usar_request_file([concepto, unidad, clave_concepto, sesion_id]):
+        req: dict[str, Any] = {
+            "concepto": concepto,
+            "unidad": unidad or "m2",
+            "alcance": alcance,
+        }
+        if clave_concepto:
+            req["clave_concepto"] = clave_concepto
+        if sesion_id:
+            req["sesion_id"] = sesion_id
+        return invocar("generar", request=req, timeout=timeout)
     args = ["--concepto", concepto, "--unidad", unidad or "m2", "--alcance", alcance]
     if clave_concepto:
         args += ["--clave-concepto", clave_concepto]
@@ -239,6 +301,11 @@ def normalizar(
     *,
     timeout: Optional[float] = 120,
 ) -> dict[str, Any]:
+    if _usar_request_file([texto, tipo]):
+        req: dict[str, Any] = {"texto": texto, "limite": int(limite)}
+        if tipo:
+            req["tipo"] = tipo
+        return invocar("normalizar", request=req, timeout=timeout)
     args = ["--texto", texto, "--limite", str(int(limite))]
     if tipo:
         args += ["--tipo", tipo]
@@ -390,6 +457,16 @@ def rechazar(
     *,
     timeout: Optional[float] = 60,
 ) -> dict[str, Any]:
+    if _usar_request_file([borrador_codigo, motivo, actor]):
+        return invocar(
+            "rechazar",
+            request={
+                "borrador_codigo": borrador_codigo,
+                "motivo": motivo,
+                "actor": actor,
+            },
+            timeout=timeout,
+        )
     return invocar(
         "rechazar",
         ["--borrador", borrador_codigo, "--motivo", motivo, "--actor", actor],

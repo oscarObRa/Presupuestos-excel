@@ -35,12 +35,12 @@ El resultado es un libro de Excel autocontenido, con dependencias encadenadas en
 
 | Hoja | Contenido |
 |---|---|
-| **Presupuesto** | Partidas con conceptos, cantidades, PU e importes. El PU es el **oficial del catálogo** (por defecto) o el de la hoja APU (modo `--cotizar-apu`). Totales con indirectos, utilidad e IVA. |
-| **Variables** | Parámetros globales editables: UMA, indirectos, utilidad, IVA, ISN, días de trabajo, rendimiento default. |
+| **Presupuesto** | Partidas con conceptos, cantidades, PU integrado e importes. Cada PU ya incluye indirectos, financiamiento y utilidad; el pie suma `SUBTOTAL (SIN IVA)`, `IVA` y `GRAN TOTAL`. Por defecto usa fórmula viva a la hoja APU (`--cotizar-apu`); con `--pu-oficial-estatico` congela el PU oficial del catálogo. |
+| **Variables** | Parámetros globales editables: UMA, indirectos, financiamiento, utilidad, IVA, ISN, días de trabajo, rendimiento default. |
 | **Insumos** | Tabla maestra única: materiales, equipo, herramienta, cuadrillas, categorías y conceptos del repo. Columna de costo como valor editable o fórmula según el tipo. |
 | **Categorías** | Cálculo FASAR de costos por categoría de mano de obra, ligado a `Variables`. |
 | **Cuadrillas** | Composición de cuadrillas (categorías + cantidades) y su $/jornal calculado con fórmulas. |
-| **APU_\<id\>** | Desglose completo de cada concepto: insumos, cantidades, desperdicio, importe, costo directo, `PU DE VENTA` y `PU OFICIAL (CATALOGO)`. |
+| **APU_\<id\>** | Desglose completo de cada concepto: insumos, cantidades, importe, costo directo, indirectos, financiamiento, utilidad, `PU DE VENTA` y `PU OFICIAL (CATALOGO)`. |
 | **Revisión** | Resultado de la comparación: clave sugerida, score, método, estado, columna para marcar desglose de APU y la **trazabilidad del precio**: `PU oficial`, `PU APU`, `Dif. %`, `Origen precio`, `Fuente desglose`. |
 
 ### Dependencias entre hojas
@@ -112,12 +112,13 @@ simple a más integrado:
 openpyxl>=3.1
 pandas>=2.0
 rapidfuzz>=3.0
-pydantic>=2.0
 typer>=0.12
 rich>=13.0
 pyyaml>=6.0
-formulas>=1.2
-anthropic>=0.30
+streamlit>=1.57
+pywin32>=306
+pypdf>=4.0
+requests>=2.31
 ```
 
 ---
@@ -126,9 +127,12 @@ anthropic>=0.30
 
 ```
 Presupuestos-excel/
+├─ AGENTS.md                # Invariantes de arquitectura y reglas para agentes
+├─ .env.example             # Plantilla de variables de entorno (IA y rutas)
 ├─ presupuestar.py          # CLI (línea de comandos)
-├─ app.py                    # Interfaz web (Streamlit)
-├─ generar_plantilla.py      # Genera plantillas/machote.xlsx
+├─ app.py                   # Interfaz web (Streamlit)
+├─ generar_plantilla.py     # Genera plantillas/machote.xlsx
+├─ plantilla_presupuesto.py # Generador alternativo de plantilla OMA (referencia)
 ├─ instalar.bat              # Instalación inicial (venv + deps + plantilla)
 ├─ iniciar_streamlit.bat     # Abre la interfaz web
 ├─ presupuestar.bat          # Abre la CLI
@@ -407,8 +411,8 @@ APU no esté validado. El presupuesto lo respeta:
 
 | Modo | PU cotizado | Cuándo usarlo |
 |---|---|---|
-| **Por defecto** | `v_concepto_pu.precio_unitario` (el oficial del catálogo) | Cotizar igual que el catálogo oficial |
-| `--cotizar-apu` (CLI) / checkbox en la app | el PU que recalcula la hoja APU | Quiero que editar la hoja `Insumos` mueva el total |
+| **Por defecto** (`--cotizar-apu` / casilla marcada en la app) | el PU integrado (`PU DE VENTA`) que recalcula la hoja APU (CD + Indirectos + Financiamiento + Utilidad) | Quiero Excel vivo: editar `Insumos` o `Variables` recalcula PU y total |
+| `--pu-oficial-estatico` (CLI) / desmarcar casilla en la app | `v_concepto_pu.precio_unitario` congelado (oficial del catálogo) | Cotizar exactamente el precio publicado como valor estático |
 
 En **ambos** modos la diferencia queda a la vista:
 
@@ -459,7 +463,7 @@ DEEPSEEK_API_KEY=sk-...
 
 **Uso:** al ejecutar la CLI o la app, cuando hay conceptos dudosos/sin match aparece la opción de usar IA. Las sugerencias se escriben en la hoja **`Revisión`** (columnas `Clave IA`, `Confianza IA`, `Motivo IA`, `Alternativas IA` y `Ajustes IA`). Si `auto_aplicar: true` en `config.yaml`, la clave elegida se usa en el presupuesto con estado `confirmado_ia`.
 
-- La IA **solo puede elegir entre los candidatos recuperados del catálogo**; nunca inventa claves (se valida antes de aplicar).
+- La IA **solo puede elegir entre los candidatos recuperados del catálogo**; nunca inventa claves ni recibe precios (`precio_unitario`) en su payload, y se bloquean programáticamente cambios de unidad o dimensiones distintas.
 - Sin llave configurada, todo funciona igual: los dudosos quedan para revisión manual.
 - Parámetros en `config.yaml` → sección `llm` (`lote`, `max_items`, `max_candidatos`, `expansion`, `max_consultas`, `auto_aplicar`, `temperature`).
 
@@ -470,7 +474,7 @@ El script genera en la **misma carpeta del archivo de origen**:
 - `presupuesto.xlsx` — libro completo con fórmulas nativas.
 - `presupuesto.pdf` — PDF con **solo la hoja Presupuesto y cada APU en su página individual** (ideal para imprimir).
 
-La hoja `Presupuesto` sigue el formato de catálogo tipo OMA: encabezado con nombre del proyecto, cliente, fecha, cotización y revisión; tabla WBS con `No. / Clave / Descripción / Cantidad / Unidad / PU / Importe / %`; partidas en azul con subtotales y porcentaje del total; pie con costo directo, indirectos, utilidad, IVA y gran total.
+La hoja `Presupuesto` sigue el formato de catálogo tipo OMA: encabezado con nombre del proyecto, cliente, fecha, cotización y revisión; tabla WBS con `Id / Descripción / Cantidad / Unidad / P.U. / Importe / %`; partidas en azul con subtotales y porcentaje del total; pie con `SUBTOTAL (SIN IVA)`, `IVA` y `GRAN TOTAL` (cada PU ya integra indirectos, financiamiento y utilidad).
 
 ### App web (workbench)
 
@@ -483,7 +487,7 @@ Sube el archivo, llena los datos del proyecto y trabaja en las pestañas:
 | Pestaña | Para qué sirve |
 |---|---|
 | **Revisión** | Filtra por estado/partida/texto; edita estado, cantidad, descripción y PU manual; aplica candidatos o captura conceptos manuales. |
-| **Presupuesto** | Vista calculada de la hoja Presupuesto (CD → indirectos → utilidad → IVA) antes de exportar. |
+| **Presupuesto** | Vista calculada de la hoja Presupuesto (`Subtotal sin IVA → IVA → Gran Total`) antes de exportar. |
 | **APU** | Desglose editable por línea (cantidad y costo); recalcula el PU de venta al instante. |
 | **Hojas del libro** | Vista textual del `.xlsx` real generado en la vista previa, hoja por hoja. |
 | **Validación** | Ejecuta `src/validador.py` sobre la vista previa. |

@@ -22,9 +22,17 @@ from pathlib import Path
 
 
 def _hojas_a_imprimir(sheetnames: list[str]) -> list[str]:
-    """Selecciona y ordena: Portada, Presupuesto, luego cada APU (por exclusión)."""
-    fijas = {"portada", "presupuesto", "parametros", "calculo_categoria",
-             "cuadrillas", "variables", "insumos", "notas", "categorias"}
+    """Selecciona y ordena: Portada, Presupuesto, luego cada APU (por exclusión).
+
+    Excluye todas las hojas internas/auxiliares (incluidas Revision y
+    Explosion: B-29) para que el PDF entregable al cliente solo muestre
+    Portada, Presupuesto y los APUs.
+    """
+    fijas = {
+        "portada", "presupuesto", "parametros", "calculo_categoria",
+        "cuadrillas", "variables", "insumos", "notas", "categorias",
+        "revision", "revisión", "explosion", "explosión",
+    }
     portada = []
     presupuesto = []
     apus = []
@@ -64,6 +72,10 @@ def exportar_pdf(ruta_xlsx: str, ruta_pdf: str | None = None,
         import win32com.client as win32
     except ImportError as e:
         raise RuntimeError("Se requiere pywin32. Instala: pip install pywin32") from e
+    try:
+        import pythoncom
+    except ImportError:
+        pythoncom = None
 
     try:
         from pypdf import PdfWriter, PdfReader
@@ -72,10 +84,14 @@ def exportar_pdf(ruta_xlsx: str, ruta_pdf: str | None = None,
 
     excel = None
     wb = None
+    com_iniciado = False
     temp_dir = tempfile.mkdtemp(prefix="pontem_pdf_")
     temp_pdfs: list[str] = []
 
     try:
+        if pythoncom is not None:
+            pythoncom.CoInitialize()
+            com_iniciado = True
         excel = win32.DispatchEx("Excel.Application")
         excel.Visible = False
         excel.DisplayAlerts = False
@@ -146,6 +162,11 @@ def exportar_pdf(ruta_xlsx: str, ruta_pdf: str | None = None,
                 excel.Quit()
         except Exception:
             pass
+        if com_iniciado and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
         # Limpiar temporales
         for tp in temp_pdfs:
             try:

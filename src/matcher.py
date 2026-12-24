@@ -69,34 +69,25 @@ def normalizar_unidad(unidad: str) -> str:
         "KILOGRAMO": "KG", "KILOGRAMOS": "KG", "KG": "KG",
         "PIEZA": "PZA", "PIEZAS": "PZA", "PZA": "PZA",
         "LOTE": "LOTE", "SISTEMA": "SIS", "SIS": "SIS",
-        "JORNADA": "JOR", "JOR": "JOR", "SACO": "SAC", "SACOS": "SACO",
+        "JORNADA": "JOR", "JOR": "JOR",
+        "SACO": "SACO", "SACOS": "SACO", "SAC": "SACO",
         "TONELADA": "TON", "TON": "TON", "LITRO": "LT", "LT": "LT",
     }
     return sinonimos.get(txt, txt)
 
 
-# Stopwords en español + palabras de relleno típicas de presupuestos
+# Stopwords en español + palabras de relleno típicas de presupuestos (B-37).
+# NOTA: NO incluir palabras de alcance (suministro, colocacion, instalacion)
+# porque diferencian solo material vs suministro + mano de obra (Regla 5 LLM).
 STOPWORDS = set("""
 de del la el los las en para con por y o u a al un una uno unos unas
 tipo segun proyecto obra obras m2 m3 ml kg pza lote sistema jor jornal
-suministro suministrar habilitado habilitar instalacion instalar colocacion colocar
-elaboracion elaborar aplicacion aplicar acabado acabados material materiales
-mano equipo herramienta necesario necesarios correcta correcto ejecucion ejecutar
+habilitado habilitar elaboracion elaborar aplicacion aplicar
+acabado acabados material materiales mano equipo herramienta
+necesario necesarios correcta correcto ejecucion ejecutar
 pieza piezas servicio servicios incluye incluyendo incluidas incluidos hasta
-mediante sobre entre cada todo toda todos todas su sus del al como mas
-cm mm mts mts2 mts3 m m2 m3 kg pza pzas lote lt saco sacos ton tonelada
-suministro suministrar habilitado habilitar instalacion instalar colocacion colocar
-elaboracion elaborar aplicacion aplicar acabado acabados material materiales
-mano equipo herramienta necesario necesarios correcta correcto ejecucion ejecutar
-pieza piezas servicio servicios incluye incluyendo incluidas incluidos hasta
-mediante sobre entre cada todo toda todos todas su sus del al como mas
-cm mm mts mts2 mts3 m m2 m3 kg pza pzas lote lt saco sacos ton tonelada
-suministro suministrar habilitado habilitar instalacion instalar colocacion colocar
-elaboracion elaborar aplicacion aplicar acabado acabados material materiales
-mano equipo herramienta necesario necesarios correcta correcto ejecucion ejecutar
-pieza piezas servicio servicios incluye incluyendo incluidas incluidos hasta
-mediante sobre entre cada todo toda todos todas su sus del al como mas
-cm mm mts mts2 mts3 m m2 m3 kg pza pzas lote lt saco sacos ton tonelada
+mediante sobre entre cada todo toda todos todas su sus como mas
+cm mm mts mts2 mts3 m pzas lt saco sacos ton tonelada
 """.split())
 
 
@@ -313,7 +304,12 @@ class Matcher:
         candidatos_oficiales: set[int] = set()
         if self.cliente:
             try:
-                oficiales = self.cliente.buscar(desc_entrada, limite=10)
+                try:
+                    oficiales = self.cliente.buscar(
+                        desc_entrada, limite=10, unidad=unidad_entrada or None
+                    )
+                except TypeError:
+                    oficiales = self.cliente.buscar(desc_entrada, limite=10)
                 for o in oficiales:
                     for idx in self._clave_a_idx.get(str(o.get("clave")), ()):
                         candidatos_oficiales.add(idx)
@@ -464,7 +460,8 @@ class Matcher:
                 return alt_txt
         return desc
 
-    def candidatos_para_ia(self, texto: str, unidad: str = "", n: int = 8) -> list[dict]:
+    def candidatos_para_ia(self, texto: str, unidad: str = "", n: int = 8,
+                           expandir: bool = True) -> list[dict]:
         """Top-N candidatos por similitud SIN cortes de umbral ni de unidad.
 
         Para la IA. `_emparejar_uno` filtra candidatos por unidad y umbral
@@ -473,6 +470,9 @@ class Matcher:
         mecánico no puede usar y devolver null. Sirve sobre todo para
         conceptos que quedaron `sin_match` con 0 candidatos (todo fue
         filtrado): sin esto la IA nunca los veía y no podía ayudar.
+
+        Cuando el llamador (`llm.resolver`) ya expandió las consultas, pasa
+        `expandir=False` para evitar la doble expansión redundante (B-33).
 
         Los candidatos se ordenan primero los de la misma unidad (la IA
         respeta la unidad, así que verlos separados ayuda a decidir).
@@ -484,10 +484,9 @@ class Matcher:
         dims_texto = extraer_dimensiones(texto)
         q_uni = normalizar_unidad(unidad)
 
-        # Consultas: variantes deterministas (canonicaliza block/bloque,
-        # cms/cm, f'c/fc y quita medidas sueltas para no perder conceptos
-        # descritos con dimensiones compuestas).
-        consultas = expandir_consulta_determinista(texto)
+        # Consultas: variantes deterministas si expandir=True; si el llamador
+        # ya expandió la consulta, se busca tal cual (B-33).
+        consultas = expandir_consulta_determinista(texto) if expandir else [texto]
 
         # 1) Fuzzy sobre TODOS los conceptos (sin corte por unidad ni umbral)
         idxs = set()

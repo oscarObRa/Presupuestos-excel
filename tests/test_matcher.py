@@ -201,6 +201,17 @@ def test_dimensiones_en_matcher():
           f"200x200x20 cm elige la de 2.00 (fue {r2['clave_sugerida']})")
 
 
+def test_bugs_b37_saco_y_alcance():
+    print("\n10. B-37: SACO/SACOS homogéneos y alcance (suministro/colocación) preservado")
+    from src.matcher import normalizar_unidad, tokens
+
+    check(normalizar_unidad("SACO") == normalizar_unidad("SACOS") == normalizar_unidad("SAC"),
+          f"SACO/SACOS/SAC normalizan igual: {normalizar_unidad('SACO')}/{normalizar_unidad('SACOS')}")
+    tks = tokens("Suministro y colocación de luminaria LED")
+    check("suministro" in tks and "colocacion" in tks,
+          f"palabras de alcance se conservan en tokens(): {tks}")
+
+
 def main():
     print("=== PRUEBAS DE MATCHER ===")
     test_match_exacto_misma_unidad()
@@ -212,6 +223,7 @@ def main():
     test_politica_fija()
     test_dimensiones_numericas()
     test_dimensiones_en_matcher()
+    test_bugs_b37_saco_y_alcance()
 
     print("\n" + "=" * 50)
     if FALLOS:

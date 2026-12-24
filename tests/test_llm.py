@@ -333,6 +333,74 @@ def test_revision_columnas_ia(tmp):
     wb.close()
 
 
+def test_guardrails_b32_y_b33():
+    print("\n7. B-32/B-33: sin precios al LLM, bloqueo dimensiones distintas, tokens duplicados y 429")
+    from src.llm import _payload_candidato, _es_modelo_razonamiento
+
+    # 1) _payload_candidato NO incluye precio_unitario
+    p = _payload_candidato({
+        "clave": "M-001", "descripcion": "Muro", "unidad": "M2",
+        "precio_unitario": 999.99, "misma_unidad": True, "score": 80,
+        "dimensiones": "iguales",
+    })
+    check("precio_unitario" not in p, f"no envía precio_unitario al LLM: {p}")
+
+    # 2) Bloqueo programático de dimensiones == 'distintas'
+    fila_dim = {
+        "id_entrada": "D1",
+        "concepto_entrada": "Muro de block de 20 cm",
+        "unidad_entrada": "M2",
+        "cantidad": 10,
+        "estado": "dudoso",
+        "candidatos": [{"clave": "M-001", "descripcion": "Muro 15x20x40",
+                        "unidad": "M2", "precio_unitario": 320.0,
+                        "misma_unidad": True, "dimensiones": "distintas"}],
+        "clave_sugerida": "",
+    }
+    ap_dim = aplicar_sugerencias(
+        [fila_dim], IndiceFake(),
+        [{"id": "D1", "clave": "M-001", "confianza": 0.95, "motivo": "similar"}],
+    )
+    check(ap_dim == 0, f"dimensiones distintas bloqueado en código (ap={ap_dim})")
+    check(fila_dim.get("clave_ia") is None, "clave_ia bloqueada queda None")
+    check(any("dimensiones distintas" in a for a in (fila_dim.get("ajustes_ia") or [])),
+          f"registra nota de bloqueo en ajustes_ia: {fila_dim.get('ajustes_ia')}")
+
+    # 3) Dos filas con el mismo id_entrada no colisionan (B-32)
+    dup1 = {
+        "id_entrada": "DUP", "concepto_entrada": "Muro 15", "unidad_entrada": "M2",
+        "cantidad": 5, "estado": "dudoso", "clave_sugerida": "",
+        "candidatos": [{"clave": "M-001", "descripcion": "M15", "unidad": "M2",
+                        "misma_unidad": True}],
+    }
+    dup2 = {
+        "id_entrada": "DUP", "concepto_entrada": "Muro 20", "unidad_entrada": "M2",
+        "cantidad": 8, "estado": "dudoso", "clave_sugerida": "",
+        "candidatos": [{"clave": "M-002", "descripcion": "M20", "unidad": "M2",
+                        "misma_unidad": True}],
+    }
+    progreso = []
+    llm_dup = LLMFake(respuestas=[
+        {"id": "DUP", "clave": "M-001", "confianza": 0.9, "motivo": "primero"},
+        {"id": "DUP#2", "clave": "M-002", "confianza": 0.9, "motivo": "segundo"},
+    ])
+    sug_dup = llm_dup.resolver([dup1, dup2], on_progreso=lambda e, a, t: progreso.append((e, a, t)))
+    check([it["id"] for it in llm_dup.items_seleccion] == ["DUP", "DUP#2"],
+          f"tokens únicos enviados al LLM: {[it['id'] for it in llm_dup.items_seleccion]}")
+    check(bool(progreso), f"callback on_progreso invocado: {progreso}")
+    ap_dup = aplicar_sugerencias([dup1, dup2], IndiceFake(), sug_dup)
+    check(ap_dup == 2 and dup1["clave_sugerida"] == "M-001" and dup2["clave_sugerida"] == "M-002",
+          f"ambos duplicados resuelven su propia clave: {dup1['clave_sugerida']}, {dup2['clave_sugerida']}")
+
+    # 4) Anti prompt-injection en ambos prompts y detección de modelos razonadores
+    check("SEGURIDAD:" in EXPANSION_SYSTEM_PROMPT and "SEGURIDAD:" in SYSTEM_PROMPT,
+          "ambos prompts incluyen regla anti prompt-injection")
+    check(_es_modelo_razonamiento("deepseek-reasoner") and _es_modelo_razonamiento("deepseek/deepseek-r1"),
+          "detecta modelos de razonamiento")
+    check(not _es_modelo_razonamiento("deepseek-chat"),
+          "no marca deepseek-chat como razonador")
+
+
 def main():
     print("=== PRUEBAS DE IA EN DOS ETAPAS ===")
     test_canonicalizacion()
@@ -342,6 +410,7 @@ def main():
     test_prompts_cerrados()
     with tempfile.TemporaryDirectory() as tmp:
         test_revision_columnas_ia(tmp)
+    test_guardrails_b32_y_b33()
 
     print("\n" + "=" * 50)
     if FALLOS:

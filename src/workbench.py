@@ -316,14 +316,18 @@ def fusionar_pu(correcciones: Optional[dict],
 
 def overrides_apu(correcciones: Optional[dict], resultados: list[dict],
                   tokens: list[str]) -> dict[str, dict]:
-    """Overrides de desglose para el constructor: {id_entrada: {idx: cambios}}."""
+    """Overrides de desglose para el constructor: {token: {idx: cambios}} (B-32).
+
+    Usa el token único (`id`, `id#2`…) en vez de `id_entrada` crudo para evitar
+    colisiones cuando la entrada repite IDs; para IDs únicos el token coincide
+    exactamente con `id_entrada`.
+    """
     out: dict[str, dict] = {}
     correcciones = correcciones or {}
     for tok, res in zip(tokens, resultados):
         lineas = (correcciones.get(tok) or {}).get("lineas")
         if lineas:
-            id_entrada = str(res.get("id_entrada") or tok)
-            out[id_entrada] = lineas
+            out[str(tok or res.get("id_entrada") or "")] = lineas
     return out
 
 
@@ -335,12 +339,18 @@ def _es_linea_pct(ins: dict) -> bool:
     return "%" in str(ins.get("unidad", "")).upper()
 
 
-def _importes_apu(apu: dict) -> tuple[float, float, float, float, list[float]]:
-    """Costo directo y PU de venta de un APU tal como los calcula la hoja.
+def _importes_apu(apu: dict) -> tuple[float, float, float, float, float, list[float]]:
+    """Costo directo y PU de venta de un APU tal como los calcula la hoja (B-28).
 
     La hoja APU agrupa por sección y las líneas '%' valen fracción x subtotal
-    de Mano de Obra. Después aplica indirectos y utilidad de Variables.
-    Devuelve (cd, ind, util, pu, importes_por_linea) — importes en el MISMO
+    de Mano de Obra. Después aplica indirectos, financiamiento y utilidad de
+    Variables:
+        CI  = CD × (ind_campo + ind_oficina)
+        Fin = (CD + CI) × financiamiento
+        U   = (CD + CI + Fin) × utilidad
+        PU  = CD + CI + Fin + U
+
+    Devuelve (cd, ind, fin, util, pu, importes_por_linea) — importes en el MISMO
     orden que `apu['insumos']`.
     """
     insumos = apu.get("insumos") or []
@@ -361,18 +371,20 @@ def _importes_apu(apu: dict) -> tuple[float, float, float, float, list[float]]:
         cd += imp
 
     ind = cd * (float(apu.get("_ind_campo", 0.14)) + float(apu.get("_ind_oficina", 0.05)))
-    util = (cd + ind) * float(apu.get("_utilidad", 0.08))
-    return cd, ind, util, cd + ind + util, importes
+    fin = (cd + ind) * float(apu.get("_financiamiento", 0.0135))
+    util = (cd + ind + fin) * float(apu.get("_utilidad", 0.08))
+    return cd, ind, fin, util, cd + ind + fin + util, importes
 
 
 def calcular_pu_apu(apu: dict, proyecto: Optional[dict] = None) -> float:
-    """PU que recalcularía la hoja APU (modo Excel vivo)."""
+    """PU de venta que recalcularía la hoja APU (CD + Ind + Fin + Util)."""
     apu = dict(apu or {})
     proyecto = proyecto or {}
     apu["_ind_campo"] = float(proyecto.get("indirectos_campo", 0.14) or 0)
     apu["_ind_oficina"] = float(proyecto.get("indirectos_oficina", 0.05) or 0)
+    apu["_financiamiento"] = float(proyecto.get("financiamiento", 0.0135) or 0)
     apu["_utilidad"] = float(proyecto.get("utilidad", 0.08) or 0)
-    return _importes_apu(apu)[3]
+    return _importes_apu(apu)[4]
 
 
 def calcular_cd_apu(apu: dict, proyecto: Optional[dict] = None) -> float:
@@ -380,6 +392,7 @@ def calcular_cd_apu(apu: dict, proyecto: Optional[dict] = None) -> float:
     proyecto = proyecto or {}
     apu["_ind_campo"] = float(proyecto.get("indirectos_campo", 0.14) or 0)
     apu["_ind_oficina"] = float(proyecto.get("indirectos_oficina", 0.05) or 0)
+    apu["_financiamiento"] = float(proyecto.get("financiamiento", 0.0135) or 0)
     apu["_utilidad"] = float(proyecto.get("utilidad", 0.08) or 0)
     return _importes_apu(apu)[0]
 
@@ -543,13 +556,13 @@ def tabla_presupuesto(resultados: list[dict], tokens: list[str],
                       apus: Optional[dict[str, dict]] = None,
                       usar_pu_oficial: bool = False
                       ) -> tuple[pd.DataFrame, dict]:
-    """Vista previa calculada de la hoja Presupuesto + totales.
+    """Vista previa calculada de la hoja Presupuesto + totales (B-28).
 
-    Reproduce la cadena de fórmulas del libro:
-        CD = Σ importes
-        Indirectos = CD x (ind. campo + ind. oficina)
-        Utilidad   = (CD + indirectos) x utilidad
-        Total sin IVA / IVA / Gran total
+    Cada PU ya integra CD + Indirectos + Financiamiento + Utilidad; el
+    Presupuesto suma importes y aplica IVA una sola vez:
+        Subtotal (sin IVA) = Σ importes
+        IVA                = Subtotal × iva
+        Gran total         = Subtotal + IVA
     """
     proyecto = proyecto or {}
     apus = apus or {}
@@ -575,16 +588,10 @@ def tabla_presupuesto(resultados: list[dict], tokens: list[str],
         })
     df = pd.DataFrame(filas)
 
-    cd = float(df["Importe"].sum()) if len(df) else 0.0
-    ind = cd * (float(proyecto.get("indirectos_campo", 0.14) or 0)
-                + float(proyecto.get("indirectos_oficina", 0.05) or 0))
-    util = (cd + ind) * float(proyecto.get("utilidad", 0.08) or 0)
-    sin_iva = cd + ind + util
+    sin_iva = float(df["Importe"].sum()) if len(df) else 0.0
     iva = sin_iva * float(proyecto.get("iva", 0.16) or 0)
     totales = {
-        "costo_directo": cd,
-        "indirectos": ind,
-        "utilidad": util,
+        "subtotal": sin_iva,
         "sin_iva": sin_iva,
         "iva": iva,
         "gran_total": sin_iva + iva,
@@ -600,8 +607,9 @@ def tabla_desglose(apu: dict, proyecto: Optional[dict] = None) -> pd.DataFrame:
     proyecto = proyecto or {}
     apu["_ind_campo"] = float(proyecto.get("indirectos_campo", 0.14) or 0)
     apu["_ind_oficina"] = float(proyecto.get("indirectos_oficina", 0.05) or 0)
+    apu["_financiamiento"] = float(proyecto.get("financiamiento", 0.0135) or 0)
     apu["_utilidad"] = float(proyecto.get("utilidad", 0.08) or 0)
-    cd, ind, util, pu, importes = _importes_apu(apu)
+    cd, ind, fin, util, pu, importes = _importes_apu(apu)
     filas = []
     for i, ins in enumerate(apu.get("insumos") or []):
         filas.append({

@@ -189,18 +189,26 @@ def test_pu_efectivo():
 
 
 def test_totales():
-    print("\n5. Los totales reproducen la cadena CD -> indirectos -> utilidad -> IVA")
+    print("\n5. B-28: APU incluye Financiamiento y Presupuesto solo suma Subtotal -> IVA -> Gran Total")
     resultados, tokens, apus = _base()
+    # Verificar que calcular_pu_apu integra CD + Ind + Fin + Util
+    from src.workbench import calcular_cd_apu
+    apu = apus["CIM-02"]
+    cd_apu = calcular_cd_apu(apu, PROYECTO)
+    ci_apu = cd_apu * (PROYECTO["indirectos_campo"] + PROYECTO["indirectos_oficina"])
+    fin_apu = (cd_apu + ci_apu) * PROYECTO.get("financiamiento", 0.0135)
+    util_apu = (cd_apu + ci_apu + fin_apu) * PROYECTO["utilidad"]
+    pu_esperado = cd_apu + ci_apu + fin_apu + util_apu
+    pu_real = calcular_pu_apu(apu, PROYECTO)
+    check(abs(pu_real - pu_esperado) < 0.01,
+          f"PU APU integra CD+CI+Fin+Util: {pu_real:.4f} vs {pu_esperado:.4f}")
+
+    # En Presupuesto no se duplican indirectos ni utilidad: solo Subtotal + IVA
     df, t = tabla_presupuesto(resultados, tokens, PROYECTO, apus,
                               usar_pu_oficial=True)
-    cd = float(df["Importe"].sum())
-    ind = cd * (PROYECTO["indirectos_campo"] + PROYECTO["indirectos_oficina"])
-    util = (cd + ind) * PROYECTO["utilidad"]
-    sin_iva = cd + ind + util
+    sin_iva = float(df["Importe"].sum())
     iva = sin_iva * PROYECTO["iva"]
-    check(abs(t["costo_directo"] - cd) < 0.01, f"CD: {t['costo_directo']} vs {cd}")
-    check(abs(t["indirectos"] - ind) < 0.01, f"indirectos: {t['indirectos']} vs {ind}")
-    check(abs(t["utilidad"] - util) < 0.01, f"utilidad: {t['utilidad']} vs {util}")
+    check(abs(t["sin_iva"] - sin_iva) < 0.01, f"Subtotal sin IVA: {t['sin_iva']} vs {sin_iva}")
     check(abs(t["iva"] - iva) < 0.01, f"IVA: {t['iva']} vs {iva}")
     check(abs(t["gran_total"] - (sin_iva + iva)) < 0.01,
           f"gran total: {t['gran_total']}")

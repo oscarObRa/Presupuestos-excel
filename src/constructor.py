@@ -35,6 +35,7 @@ from src.formulas import (
 )
 from src.estilos import (
     escribir_celda, col_letra, aplicar_borde, merge_y_escribir,
+    sanitizar_texto_excel,
     font_titulo, font_titulo_blanco, font_subtitulo, font_header_blanco,
     font_header_negro, font_header_col, font_seccion, font_normal, font_normal_rojo,
     font_negrita, font_italica, font_valor_editable, font_apu_titulo, font_apu_concepto,
@@ -92,10 +93,13 @@ class Constructor:
         self.ruta_salida: Optional[Path] = None
         self.timestamp: str = ""
 
-        # Mapas de APUs por clave
-        self.apu_por_clave: dict[str, dict] = {}       # clave -> apu (matriz)
-        self.apu_sheet: dict[str, str] = {}            # clave -> nombre de hoja
-        self.apu_pu_cell: dict[str, str] = {}          # clave -> "F45" (celda PU)
+        # Mapas de APUs por token único de fila (B-32: evita colisiones con
+        # id_entrada duplicado; para IDs únicos coincide con id_entrada).
+        self.apu_por_clave: dict[str, dict] = {}       # token -> apu (matriz)
+        self.apu_sheet: dict[str, str] = {}            # token -> nombre de hoja
+        self.apu_pu_cell: dict[str, str] = {}          # token -> "F45" (celda PU)
+        self._token_res: dict[int, str] = {}           # id(res) -> token único
+        self._id_por_token: dict[str, str] = {}        # token -> id_entrada visible
 
         # IDs LOCALES de los insumos copiados de la base general.
         # La clave general (catálogo/matrices) no existe en la plantilla local
@@ -167,7 +171,8 @@ class Constructor:
             for clave_busqueda, valor in mapa.items():
                 if clave_busqueda in label:
                     try:
-                        escribir_celda(ws, cell.row, 2, valor,
+                        val_safe = sanitizar_texto_excel(valor) if isinstance(valor, str) else valor
+                        escribir_celda(ws, cell.row, 2, val_safe,
                                        font=font_valor_editable, alignment=align_center,
                                        number_format="0.00%" if isinstance(valor, float) and valor < 1 else None)
                     except AttributeError:
@@ -179,12 +184,38 @@ class Constructor:
     # Paso 3: Insumos (tabla maestra)
     # ------------------------------------------------------------------
 
+    def _preparar_tokens(self, resultados_matcheo: list[dict]):
+        """Asigna un token único a cada dict de resultados sin mutar la entrada (B-32)."""
+        self._token_res = {}
+        self._id_por_token = {}
+        vistos: dict[str, int] = {}
+        for res in resultados_matcheo:
+            id_entrada = str(res.get("id_entrada") or "").strip()
+            tok = res.get("_token")
+            if not tok:
+                base = id_entrada or "SIN-ID"
+                n = vistos.get(base, 0) + 1
+                vistos[base] = n
+                tok = base if n == 1 else f"{base}#{n}"
+            tok_s = str(tok)
+            self._token_res[id(res)] = tok_s
+            self._id_por_token[tok_s] = id_entrada or tok_s
+
+    def _token_de(self, res: dict) -> str:
+        tok = self._token_res.get(id(res))
+        if tok:
+            return tok
+        return str(res.get("_token") or res.get("id_entrada") or "")
+
     def preparar_apus(self, resultados_matcheo: list[dict]):
         """Asocia cada concepto con su APU (matriz) y prepara nombres de hoja.
-        
-        La clave del mapa es el id_entrada (ej. CIM-001), no la clave_sugerida de la BD.
-        El nombre de la hoja APU se deriva del id_entrada.
+
+        La clave interna es el token único de fila (B-32) para que dos filas
+        con el mismo `id_entrada` no colisionen. El nombre de la hoja APU se
+        deriva de `id_entrada` y `_nombre_hoja_apu` añade sufijo `_2`, `_3`…
+        si se repite.
         """
+        self._preparar_tokens(resultados_matcheo)
         if self.apu_provider is None:
             return
         usados = {str(s).lower() for s in self.wb.sheetnames}
@@ -192,6 +223,7 @@ class Constructor:
             if res.get("estado") not in ESTADOS_CON_PRECIO:
                 continue
             id_entrada = res.get("id_entrada", "")
+            tok = self._token_de(res)
             clave_bd = res.get("clave_sugerida")
             if not id_entrada or not clave_bd or str(clave_bd) == "MANUAL":
                 continue
@@ -199,19 +231,21 @@ class Constructor:
                 apu = self.apu_provider.apu_de(clave_bd)
             except Exception:
                 apu = None
-            if apu and self.apu_overrides.get(id_entrada):
+            override = self.apu_overrides.get(tok)
+            if override is None and tok == id_entrada:
+                override = self.apu_overrides.get(id_entrada)
+            if apu and override:
                 # Correcciones del desglose hechas en el workbench (cantidad y
                 # costo por línea). Se aplican ANTES de escribir las hojas para
                 # que Insumos, APU y Presupuesto salgan consistentes.
                 from src.workbench import aplicar_lineas_apu
-                apu = aplicar_lineas_apu(apu, self.apu_overrides[id_entrada])
+                apu = aplicar_lineas_apu(apu, override)
             if not apu or not apu.get("insumos"):
                 continue
-            # Usar id_entrada como clave (ej. CIM-001), no la clave de la BD
-            self.apu_por_clave[id_entrada] = apu
+            self.apu_por_clave[tok] = apu
             nombre = self._nombre_hoja_apu(id_entrada, usados)
             usados.add(nombre.lower())
-            self.apu_sheet[id_entrada] = nombre
+            self.apu_sheet[tok] = nombre
 
     @staticmethod
     def _nombre_hoja_apu(clave: str, usados: set) -> str:
@@ -236,10 +270,10 @@ class Constructor:
         """
         vacio = {"pu_oficial": None, "pu_apu": None, "origen": "",
                  "diferencia": None, "fuente": ""}
-        id_entrada = resultado.get("id_entrada", "")
+        tok = self._token_de(resultado)
         clave = resultado.get("clave_sugerida")
 
-        apu = self.apu_por_clave.get(id_entrada)
+        apu = self.apu_por_clave.get(tok)
         if apu:
             return {
                 "pu_oficial": apu.get("pu_oficial"),
@@ -266,7 +300,7 @@ class Constructor:
         # Sin fuente consultable: el PU del catálogo es el oficial
         return {**vacio, "pu_oficial": resultado.get("pu_sugerido")}
 
-    def _pu_oficial(self, id_entrada: str, resultado: dict) -> float:
+    def _pu_oficial(self, token_o_id: str, resultado: dict) -> float:
         """PU que manda segun el modelo canonico (publicado > APU > manual).
 
         El PU capturado a mano en el workbench manda sobre todo lo demás.
@@ -274,7 +308,7 @@ class Constructor:
         manual = resultado.get("pu_manual")
         if manual is not None:
             return round(float(manual), 4)
-        apu = self.apu_por_clave.get(id_entrada) or {}
+        apu = self.apu_por_clave.get(token_o_id) or {}
         pu = apu.get("pu_oficial")
         if pu is None or float(pu) <= 0:
             pu = resultado.get("pu_sugerido") or 0
@@ -291,8 +325,8 @@ class Constructor:
         for res in resultados_matcheo:
             if res.get("estado") not in ESTADOS_CON_PRECIO:
                 continue
-            id_entrada = res.get("id_entrada", "")
-            apu = self.apu_por_clave.get(id_entrada)
+            tok = self._token_de(res)
+            apu = self.apu_por_clave.get(tok)
             if not apu:
                 continue
             cantidad_obra = float(res.get("cantidad", 0) or 0)
@@ -566,17 +600,17 @@ class Constructor:
         # Filas de datos
         r = 5
         for resultado in resultados_matcheo:
-            escribir_celda(ws, r, 1, resultado.get("id_entrada", ""),
+            escribir_celda(ws, r, 1, sanitizar_texto_excel(resultado.get("id_entrada", "")),
                            font=font_normal, alignment=align_center)
-            escribir_celda(ws, r, 2, resultado.get("concepto_entrada", ""),
+            escribir_celda(ws, r, 2, sanitizar_texto_excel(resultado.get("concepto_entrada", "")),
                            font=font_normal, alignment=align_left)
-            escribir_celda(ws, r, 3, resultado.get("unidad_entrada", ""),
+            escribir_celda(ws, r, 3, sanitizar_texto_excel(resultado.get("unidad_entrada", "")),
                            font=font_normal, alignment=align_center)
             escribir_celda(ws, r, 4, resultado.get("cantidad", 0),
                            font=font_normal, alignment=align_center, number_format="#,##0.00")
-            escribir_celda(ws, r, 5, resultado.get("clave_sugerida", ""),
+            escribir_celda(ws, r, 5, sanitizar_texto_excel(resultado.get("clave_sugerida", "")),
                            font=font_normal, alignment=align_center)
-            escribir_celda(ws, r, 6, resultado.get("descripcion_sugerida", ""),
+            escribir_celda(ws, r, 6, sanitizar_texto_excel(resultado.get("descripcion_sugerida", "")),
                            font=font_normal, alignment=align_left)
             escribir_celda(ws, r, 7, resultado.get("score", 0),
                            font=font_normal, alignment=align_center, number_format="0.0")
@@ -630,25 +664,25 @@ class Constructor:
                                                 fill_type="solid")
 
             if tiene_ia:
-                escribir_celda(ws, r, 16, resultado.get("clave_ia") or "",
+                escribir_celda(ws, r, 16, sanitizar_texto_excel(resultado.get("clave_ia") or ""),
                                font=font_normal_rojo, alignment=align_center)
                 escribir_celda(ws, r, 17, resultado.get("confianza_ia", ""),
                                font=font_normal, alignment=align_center, number_format="0.00")
-                escribir_celda(ws, r, 18, resultado.get("motivo_ia", ""),
+                escribir_celda(ws, r, 18, sanitizar_texto_excel(resultado.get("motivo_ia", "")),
                                font=font_italica, alignment=align_left)
                 alts_ia = resultado.get("alternativas_ia") or []
                 alts_txt = "; ".join(
                     f"{a.get('clave', '')}" + (f" ({a.get('motivo')})" if a.get("motivo") else "")
                     for a in alts_ia if isinstance(a, dict)
                 )
-                escribir_celda(ws, r, 19, alts_txt,
+                escribir_celda(ws, r, 19, sanitizar_texto_excel(alts_txt),
                                font=font_italica, alignment=align_left)
                 ajustes = resultado.get("ajustes_ia") or []
                 if isinstance(ajustes, (list, tuple)):
                     ajustes_txt = "; ".join(str(a) for a in ajustes if str(a).strip())
                 else:
                     ajustes_txt = str(ajustes)
-                escribir_celda(ws, r, 20, ajustes_txt,
+                escribir_celda(ws, r, 20, sanitizar_texto_excel(ajustes_txt),
                                font=font_italica, alignment=align_left)
 
             aplicar_borde(ws, r, 1, n_cols)
@@ -662,14 +696,14 @@ class Constructor:
 
     def crear_hojas_apu(self, resultados_matcheo: list[dict]):
         """Crea una hoja APU por cada concepto que tenga matriz de APU."""
-        for id_entrada, apu in self.apu_por_clave.items():
-            nombre = self.apu_sheet.get(id_entrada) or self._nombre_hoja_apu(id_entrada, set())
+        for tok, apu in self.apu_por_clave.items():
+            id_visible = self._id_por_token.get(tok, tok)
+            nombre = self.apu_sheet.get(tok) or self._nombre_hoja_apu(id_visible, set())
             if nombre in self.wb.sheetnames:
                 del self.wb[nombre]
             ws = self.wb.create_sheet(nombre)
-            # Pasar id_entrada para que aparezca en el encabezado de la hoja APU
-            pu_cell = self._escribir_hoja_apu(ws, id_entrada, apu)
-            self.apu_pu_cell[id_entrada] = pu_cell
+            pu_cell = self._escribir_hoja_apu(ws, id_visible, apu)
+            self.apu_pu_cell[tok] = pu_cell
 
     def _escribir_hoja_apu(self, ws, clave: str, apu: dict) -> str:
         """Escribe una hoja APU con los insumos reales de la matriz.
@@ -765,9 +799,9 @@ class Constructor:
                 else:
                     from src.matcher import normalizar_unidad as _norm_u
                     id_local = self._id_local_insumo.get((iclave, _norm_u(unidad_ins)), iclave)
-                escribir_celda(ws, fila, 1, id_local, font=font_normal, alignment=align_center)
-                escribir_celda(ws, fila, 2, ins.get("descripcion", ""), font=font_normal, alignment=align_left)
-                escribir_celda(ws, fila, 3, unidad_ins, font=font_normal, alignment=align_center)
+                escribir_celda(ws, fila, 1, sanitizar_texto_excel(id_local), font=font_normal, alignment=align_center)
+                escribir_celda(ws, fila, 2, sanitizar_texto_excel(ins.get("descripcion", "")), font=font_normal, alignment=align_left)
+                escribir_celda(ws, fila, 3, sanitizar_texto_excel(unidad_ins), font=font_normal, alignment=align_center)
                 escribir_celda(ws, fila, 4, round(float(ins.get("cantidad", 0) or 0), 6),
                                font=font_normal, alignment=align_right, number_format="#,##0.0000")
                 if es_pct_mo and fila_mo:
@@ -789,7 +823,7 @@ class Constructor:
                 fila += 1
             cd_parts.append(f"F{fila_sec}")
 
-        # ---- CD, indirectos, utilidad, PU ----
+        # ---- CD, indirectos, financiamiento, utilidad, PU DE VENTA (B-28) ----
         cd_formula = "=" + "+".join(cd_parts) if cd_parts else "=0"
         merge_y_escribir(ws, f"C{fila}:E{fila}", "COSTO DIRECTO (CD)",
                          font=font_subtotal, fill=fill_gris_seccion, alignment=align_left)
@@ -801,24 +835,33 @@ class Constructor:
         merge_y_escribir(ws, f"C{fila}:D{fila}", "Indirectos (% CD)",
                          font=font_normal, alignment=align_left)
         escribir_celda(ws, fila, 5, "=Variables!B12+Variables!B13", font=font_normal_rojo,
-                       alignment=align_center, number_format="0%")
+                       alignment=align_center, number_format="0.00%")
         escribir_celda(ws, fila, 6, f"=F{cd_row}*E{fila}", font=font_normal,
                        alignment=align_right, number_format="$#,##0.00")
         ind_row = fila
         fila += 1
 
-        merge_y_escribir(ws, f"C{fila}:D{fila}", "Utilidad (% CD+CI)",
+        merge_y_escribir(ws, f"C{fila}:D{fila}", "Financiamiento (% CD+CI)",
+                         font=font_normal, alignment=align_left)
+        escribir_celda(ws, fila, 5, "=Variables!B14", font=font_normal_rojo,
+                       alignment=align_center, number_format="0.00%")
+        escribir_celda(ws, fila, 6, f"=(F{cd_row}+F{ind_row})*E{fila}", font=font_normal,
+                       alignment=align_right, number_format="$#,##0.00")
+        fin_row = fila
+        fila += 1
+
+        merge_y_escribir(ws, f"C{fila}:D{fila}", "Utilidad (% CD+CI+Fin)",
                          font=font_normal, alignment=align_left)
         escribir_celda(ws, fila, 5, "=Variables!B15", font=font_normal_rojo,
-                       alignment=align_center, number_format="0%")
-        escribir_celda(ws, fila, 6, f"=(F{cd_row}+F{ind_row})*E{fila}", font=font_normal,
+                       alignment=align_center, number_format="0.00%")
+        escribir_celda(ws, fila, 6, f"=(F{cd_row}+F{ind_row}+F{fin_row})*E{fila}", font=font_normal,
                        alignment=align_right, number_format="$#,##0.00")
         util_row = fila
         fila += 1
 
         merge_y_escribir(ws, f"C{fila}:E{fila}", "PU DE VENTA",
                          font=font_subtotal, fill=fill_pu_venta, alignment=align_left)
-        escribir_celda(ws, fila, 6, f"=F{cd_row}+F{ind_row}+F{util_row}",
+        escribir_celda(ws, fila, 6, f"=F{cd_row}+F{ind_row}+F{fin_row}+F{util_row}",
                        font=font_subtotal, fill=fill_pu_venta,
                        alignment=align_right, number_format="$#,##0.00")
         pu_row = fila
@@ -869,6 +912,24 @@ class Constructor:
     # Paso 6: Presupuesto
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _formatear_ciudad_fecha(fecha_raw, ciudad: str = "") -> str:
+        """Formatea YYYY-MM-DD como 'Chihuahua, Chih., 24 de diciembre de 2026'."""
+        meses = (
+            "", "enero", "febrero", "marzo", "abril", "mayo", "junio",
+            "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+        )
+        txt = str(fecha_raw or "").strip()
+        fecha_fmt = txt
+        try:
+            d = datetime.date.fromisoformat(txt[:10])
+            fecha_fmt = f"{d.day} de {meses[d.month]} de {d.year}"
+        except (ValueError, TypeError):
+            if not fecha_fmt:
+                hoy = datetime.date.today()
+                fecha_fmt = f"{hoy.day} de {meses[hoy.month]} de {hoy.year}"
+        return f"{ciudad}, {fecha_fmt}" if ciudad else fecha_fmt
+
     def escribir_portada(self, proyecto: dict, logo_path: Optional[str] = None,
                          resultados_matcheo: Optional[list] = None):
         """Crea la hoja Portada (Propuesta Económica ICEL) con identidad visual corporativa.
@@ -912,24 +973,33 @@ class Constructor:
         except Exception:
             pass
 
-        # Datos fiscales ICEL alineados a la derecha (columnas E-F)
-        # Usamos filas 1-5 para bloque corporativo
-        datos_fiscales = [
-            "Vía Lombardía 5701, Suite 409, Edificio Corporativo Distrito 1, Chihuahua, Chih.",
-            "ICEL Contratistas S.A. de C.V. | RFC: ICO200226NP1"
-        ]
+        # Datos fiscales desde el ADN visual (B-30: sin hardcodear empresa)
+        domicilio = list(getattr(self.dna, "DOMICILIO", None) or [])
+        nombre_empresa = getattr(self.dna, "NOMBRE_EMPRESA", "") or ""
+        rfc_empresa = getattr(self.dna, "RFC", "") or ""
+        datos_fiscales = []
+        if domicilio:
+            datos_fiscales.append(", ".join(domicilio))
+        if nombre_empresa or rfc_empresa:
+            datos_fiscales.append(
+                f"{nombre_empresa} | RFC: {rfc_empresa}".strip(" |")
+            )
         for i, linea in enumerate(datos_fiscales):
             merge_y_escribir(ws, f"E{r+i}:F{r+i}", linea,
                              font=self.dna.font_cuerpo_fallback(size=9),
                              alignment=self.dna.align_right())
-        
-        # Ciudad y Fecha (fila 7)
+
+        # Ciudad y Fecha (fila 7): usa la fecha real del proyecto (B-30)
         r = 7
-        ciudad_fecha = proyecto.get("ciudad_fecha", "Chihuahua, Chih., 22 de noviembre de 2026")
+        ciudad_default = domicilio[-1] if domicilio else ""
+        fecha_raw = proyecto.get("fecha") or datetime.date.today().isoformat()
+        ciudad_fecha = proyecto.get("ciudad_fecha") or self._formatear_ciudad_fecha(
+            fecha_raw, ciudad_default
+        )
         escribir_celda(ws, r, 1, ciudad_fecha, font=self.dna.font_cuerpo_fallback(size=11))
 
         # Clave de propuesta (columna F, fila 7) - alineado derecha
-        clave_propuesta = proyecto.get("clave", "AD01 - OMA MTY FASE III - R01")
+        clave_propuesta = proyecto.get("clave") or proyecto.get("cotizacion") or "COT-001"
         escribir_celda(ws, r, 6, clave_propuesta, font=self.dna.font_partida(), alignment=self.dna.align_right())
 
         # Propuesta (fila 10)
@@ -938,22 +1008,27 @@ class Constructor:
         merge_y_escribir(ws, f"B{r}:F{r}", proyecto.get("propuesta", "Propuesta Económica"),
                          font=self.dna.font_cuerpo_fallback(bold=True, size=11))
 
-        # Att'n (fila 13)
+        # Att'n (fila 13): acepta cliente_nombre/cliente y proyecto_nombre/nombre (B-30)
         r = 13
+        cliente_portada = proyecto.get("cliente_nombre") or proyecto.get("cliente") or ""
+        proyecto_portada = proyecto.get("proyecto_nombre") or proyecto.get("nombre") or ""
         escribir_celda(ws, r, 1, "Att'n:", font=self.dna.font_subtitulo_fallback())
-        escribir_celda(ws, r, 2, proyecto.get("cliente_nombre", ""), font=self.dna.font_cuerpo_fallback())
+        escribir_celda(ws, r, 2, sanitizar_texto_excel(cliente_portada), font=self.dna.font_cuerpo_fallback())
         r += 1
-        escribir_celda(ws, r, 2, proyecto.get("cliente_cargo", ""), font=self.dna.font_cuerpo_fallback())
+        escribir_celda(ws, r, 2, sanitizar_texto_excel(proyecto.get("cliente_cargo", "")), font=self.dna.font_cuerpo_fallback())
         r += 1
         # Proyecto en negrita
-        escribir_celda(ws, r, 2, proyecto.get("proyecto_nombre", ""), font=self.dna.font_partida())
+        escribir_celda(ws, r, 2, sanitizar_texto_excel(proyecto_portada), font=self.dna.font_partida())
 
         # Texto introductorio (fila 17)
         r = 17
-        texto_intro = proyecto.get("texto_intro", 
-            "Por medio de la presente, ICEL Contratistas S.A. de C.V. presenta su propuesta económica "
+        empresa_intro = nombre_empresa or "nuestra empresa"
+        texto_intro = proyecto.get(
+            "texto_intro",
+            f"Por medio de la presente, {empresa_intro} presenta su propuesta económica "
             "para la ejecución de los trabajos descritos a continuación, de acuerdo con los alcances, "
-            "especificaciones y condiciones establecidas.")
+            "especificaciones y condiciones establecidas.",
+        )
         merge_y_escribir(ws, f"B{r}:F{r}", texto_intro,
                          font=self.dna.font_cuerpo_fallback(size=10),
                          alignment=self.dna.align_left())
@@ -1042,9 +1117,9 @@ class Constructor:
             if primera_fila_concepto is None:
                 primera_fila_concepto = r
 
-            escribir_celda(ws, r, 1, item.get("id") or "", font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_center())
-            escribir_celda(ws, r, 2, item.get("descripcion") or "", font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_left())
-            escribir_celda(ws, r, 3, item.get("unidad") or "", font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_center())
+            escribir_celda(ws, r, 1, sanitizar_texto_excel(item.get("id") or ""), font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_center())
+            escribir_celda(ws, r, 2, sanitizar_texto_excel(item.get("descripcion") or ""), font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_left())
+            escribir_celda(ws, r, 3, sanitizar_texto_excel(item.get("unidad") or ""), font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_center())
             escribir_celda(ws, r, 4, item.get("cantidad"), font=self.dna.font_cuerpo_fallback(), alignment=self.dna.align_center(), number_format="#,##0.00")
 
             # PU: referencia a la hoja APU (válida desde cualquier hoja) o valor del catálogo
@@ -1131,13 +1206,7 @@ class Constructor:
             r += 1
             return fila
 
-        # Costo directo
-        _fila_total("Costo Directo", cd)
-        # Indirectos
-        _fila_total("Indirectos", ind)
-        # Utilidad
-        _fila_total("Utilidad", util)
-        # Subtotal sin IVA
+        # Subtotal sin IVA (los PUs ya integran indirectos, financiamiento y utilidad: B-28)
         fila_subtotal = _fila_total("Subtotal", sin_iva, negrita=True)
         # I.V.A. (16%)
         if iva:
@@ -1147,7 +1216,7 @@ class Constructor:
             merge_y_escribir(ws, f"A{r}:E{r}", "I.V.A. (16%)",
                              font=self.dna.font_subtitulo_fallback(),
                              alignment=self.dna.align_right())
-            escribir_celda(ws, r, 6, f"=F{fila_subtotal}*0.16",
+            escribir_celda(ws, r, 6, f"=F{fila_subtotal}*Variables!B18",
                            font=self.dna.font_moneda(),
                            alignment=self.dna.align_right(),
                            number_format="$#,##0.00")
@@ -1178,7 +1247,7 @@ class Constructor:
                 "incisos": [
                     ("2.1", "Precios en pesos mexicanos (MXN)."),
                     ("2.2", "Vigencia de la propuesta: 30 días a partir de la fecha de emisión."),
-                    ("2.3", "Los precios incluyen IVA (16%)."),
+                    ("2.3", "Los precios unitarios no incluyen IVA; el IVA (16%) se desglosa al final de la propuesta."),
                     ("2.4", "Modelo de contrato a precio alzado; volúmenes de referencia."),
                     ("2.5", "Pago: 30% anticipo, 40% contra entrega de avances, 30% contra recepción final."),
                 ]
@@ -1230,8 +1299,8 @@ class Constructor:
 
         # --- FASE 5: FIRMA Y PIE DE PÁGINA GRÁFICO ---
         r += 2
-        firmante = proyecto.get("firmante", "Ing. Noé J. Sáenz Chávez")
-        cargo_firmante = proyecto.get("cargo_firmante", "Director Operativo")
+        firmante = proyecto.get("firmante", getattr(self.dna, "FIRMANTE", ""))
+        cargo_firmante = proyecto.get("cargo_firmante", getattr(self.dna, "CARGO_FIRMANTE", ""))
         
         merge_y_escribir(ws, f"A{r}:F{r}", firmante,
                          font=self.dna.font_partida(),
@@ -1312,7 +1381,7 @@ class Constructor:
         ws.row_dimensions[1].height = 24
 
         # Fila 2: nombre del proyecto
-        merge_y_escribir(ws, "A2:H2", nombre_proy,
+        merge_y_escribir(ws, "A2:H2", sanitizar_texto_excel(nombre_proy),
                          font=Font(name="Arial", size=12, bold=True, color="000000"),
                          fill=PatternFill(start_color=VERDE_TOTAL, end_color=VERDE_TOTAL, fill_type="solid"),
                          alignment=align_left)
@@ -1389,7 +1458,7 @@ class Constructor:
                 return False
             if res.get("estado") in ("confirmado", "confirmado_ia"):
                 return False
-            id_entrada = res.get("id_entrada", "")
+            tok = self._token_de(res)
             u = _norm_uni(res.get("unidad_entrada", ""))
             med = _mediana.get(u, 0)
 
@@ -1403,7 +1472,7 @@ class Constructor:
             # PU absurdo frente a la mediana de su unidad, se marca para
             # revisar aunque el PU oficial del catálogo parezca normal
             # (caso K78.7: oficial $1,369 vs matriz $826,546).
-            apu = self.apu_por_clave.get(id_entrada)
+            apu = self.apu_por_clave.get(tok)
             if apu:
                 pu_desglose = float(apu.get("pu_matriz") or apu.get("pu_apu") or 0)
                 if med > 0 and pu_desglose > 12 * med:
@@ -1521,17 +1590,18 @@ class Constructor:
             r += 1
 
         # ============================================================
-        # PIE — TOTALES
+        # PIE — TOTALES (B-28: cada PU ya integra CD + Ind + Fin + Util;
+        # el Presupuesto suma importes y aplica IVA una sola vez)
         # ============================================================
         r += 1
-        fila_cd = r
-        merge_y_escribir(ws, f"A{r}:F{r}", "SUBTOTAL GENERAL (Costo Directo)",
-                         font=Font(name="Arial", size=10, bold=True, color="000000"),
+        fila_sin_iva = r
+        merge_y_escribir(ws, f"A{r}:F{r}", "SUBTOTAL (SIN IVA)",
+                         font=font_negro_bold,
                          fill=PatternFill(start_color=VERDE_TOTAL, end_color=VERDE_TOTAL, fill_type="solid"),
                          alignment=align_right)
-        cd_formula = "=" + "+".join(f"G{fr}" for fr in filas_subtotales_partida) if filas_subtotales_partida else "=0"
-        escribir_celda(ws, r, 7, cd_formula,
-                       font=Font(name="Arial", size=10, bold=True, color="000000"),
+        subtotal_formula = ("=" + "+".join(f"G{fr}" for fr in filas_subtotales_partida)
+                            if filas_subtotales_partida else "=0")
+        escribir_celda(ws, r, 7, subtotal_formula, font=font_negro_bold,
                        fill=PatternFill(start_color=VERDE_TOTAL, end_color=VERDE_TOTAL, fill_type="solid"),
                        alignment=align_right, number_format="$#,##0.00")
         for c in range(1, 9):
@@ -1539,35 +1609,9 @@ class Constructor:
         aplicar_borde(ws, r, 1, 8)
         r += 1
 
-        # Indirectos
-        merge_y_escribir(ws, f"A{r}:E{r}", "Indirectos (% del CD)", font=font_negro_bold, alignment=align_right)
-        escribir_celda(ws, r, 6, "=Variables!B12+Variables!B13", font=font_normal_rojo, alignment=align_center, number_format="0%")
-        escribir_celda(ws, r, 7, f"=G{fila_cd}*F{r}", font=font_negro_bold, alignment=align_right, number_format="$#,##0.00")
-        fila_ind = r
-        r += 1
-
-        # Utilidad
-        merge_y_escribir(ws, f"A{r}:E{r}", "Utilidad (% del CD + CI)", font=font_negro_bold, alignment=align_right)
-        escribir_celda(ws, r, 6, "=Variables!B15", font=font_normal_rojo, alignment=align_center, number_format="0%")
-        escribir_celda(ws, r, 7, f"=(G{fila_cd}+G{fila_ind})*F{r}", font=font_negro_bold, alignment=align_right, number_format="$#,##0.00")
-        fila_util = r
-        r += 1
-
-        # Total sin IVA
-        merge_y_escribir(ws, f"A{r}:F{r}", "TOTAL SIN IVA", font=font_negro_bold,
-                         fill=PatternFill(start_color=VERDE_TOTAL, end_color=VERDE_TOTAL, fill_type="solid"),
-                         alignment=align_right)
-        escribir_celda(ws, r, 7, f"=G{fila_cd}+G{fila_ind}+G{fila_util}", font=font_negro_bold,
-                       fill=PatternFill(start_color=VERDE_TOTAL, end_color=VERDE_TOTAL, fill_type="solid"),
-                       alignment=align_right, number_format="$#,##0.00")
-        for c in range(1, 9):
-            ws.cell(row=r, column=c).fill = PatternFill(start_color=VERDE_TOTAL, end_color=VERDE_TOTAL, fill_type="solid")
-        fila_sin_iva = r
-        r += 1
-
         # IVA
         merge_y_escribir(ws, f"A{r}:E{r}", "IVA", font=font_negro_bold, alignment=align_right)
-        escribir_celda(ws, r, 6, "=Variables!B18", font=font_normal_rojo, alignment=align_center, number_format="0%")
+        escribir_celda(ws, r, 6, "=Variables!B18", font=font_normal_rojo, alignment=align_center, number_format="0.00%")
         escribir_celda(ws, r, 7, f"=G{fila_sin_iva}*F{r}", font=font_negro_bold, alignment=align_right, number_format="$#,##0.00")
         fila_iva = r
         r += 1
@@ -1583,18 +1627,18 @@ class Constructor:
             ws.cell(row=r, column=c).fill = fill_negro
 
         # Guardar referencias de totales para la portada
-        self._pres_cd = f"G{fila_cd}"
-        self._pres_ind = f"G{fila_ind}"
-        self._pres_util = f"G{fila_util}"
+        self._pres_cd = None
+        self._pres_ind = None
+        self._pres_util = None
         self._pres_sin_iva = f"G{fila_sin_iva}"
         self._pres_iva = f"G{fila_iva}"
         self._pres_gran = f"G{r}"
 
-        # ---- Segunda pasada: % del total (base = Costo Directo) ----
+        # ---- Segunda pasada: % del total (base = Subtotal sin IVA) ----
         for fr, es_partida in filas_porcentaje:
             f_font = font_blanco_bold if es_partida else font_negro_bold
             f_fill = fill_partida if es_partida else fill_subpartida
-            escribir_celda(ws, fr, 8, f"=IF($G${fila_cd}=0,0,G{fr}/$G${fila_cd})",
+            escribir_celda(ws, fr, 8, f"=IF($G${fila_sin_iva}=0,0,G{fr}/$G${fila_sin_iva})",
                            font=f_font, fill=f_fill,
                            alignment=align_center, number_format="0.0%")
 
@@ -1653,15 +1697,16 @@ class Constructor:
         La hoja APU se identifica por id_entrada (ej. CIM-001), no por clave_sugerida.
         """
         id_entrada = resultado.get("id_entrada", "")
+        tok = self._token_de(resultado)
         clave = resultado["clave_sugerida"]
         descripcion = resultado.get("descripcion_sugerida") or resultado.get("concepto_entrada", "")
         unidad = resultado.get("unidad_sugerida") or resultado.get("unidad_entrada", "")
 
         fill_revisar = PatternFill(start_color="FDE9E9", end_color="FDE9E9", fill_type="solid") if revisar else None
 
-        escribir_celda(ws, r, 1, id_entrada, font=font_normal, alignment=align_center)
-        escribir_celda(ws, r, 2, clave, font=font_normal, alignment=align_center)
-        escribir_celda(ws, r, 3, descripcion, font=font_normal, alignment=align_left)
+        escribir_celda(ws, r, 1, sanitizar_texto_excel(id_entrada), font=font_normal, alignment=align_center)
+        escribir_celda(ws, r, 2, sanitizar_texto_excel(clave), font=font_normal, alignment=align_center)
+        escribir_celda(ws, r, 3, sanitizar_texto_excel(descripcion), font=font_normal, alignment=align_left)
 
         escribir_celda(ws, r, 4, resultado.get("cantidad", 0),
                        font=font_normal, alignment=align_center, number_format="#,##0.00")
@@ -1682,11 +1727,11 @@ class Constructor:
             escribir_celda(ws, r, 6, 0, font=font_normal_rojo,
                            alignment=align_right, number_format="$#,##0.00")
         elif self.usar_pu_oficial:
-            escribir_celda(ws, r, 6, self._pu_oficial(id_entrada, resultado),
+            escribir_celda(ws, r, 6, self._pu_oficial(tok, resultado),
                            font=font_normal, alignment=align_right, number_format="$#,##0.00")
-        elif id_entrada in self.apu_sheet and id_entrada in self.apu_pu_cell:
-            hoja = self.apu_sheet[id_entrada]
-            celda_pu = self.apu_pu_cell[id_entrada]
+        elif tok in self.apu_sheet and tok in self.apu_pu_cell:
+            hoja = self.apu_sheet[tok]
+            celda_pu = self.apu_pu_cell[tok]
             escribir_celda(ws, r, 6, f"='{hoja}'!{celda_pu}",
                            font=font_normal, alignment=align_right, number_format="$#,##0.00")
         else:
@@ -1714,9 +1759,9 @@ class Constructor:
         fill_revisar = PatternFill(start_color="FDE9E9", end_color="FDE9E9", fill_type="solid")
         desc = resultado.get("concepto_entrada", "")
 
-        escribir_celda(ws, r, 1, resultado.get("id_entrada", ""), font=font_normal, alignment=align_center)
+        escribir_celda(ws, r, 1, sanitizar_texto_excel(resultado.get("id_entrada", "")), font=font_normal, alignment=align_center)
         escribir_celda(ws, r, 2, "-", font=font_normal_rojo, alignment=align_center)
-        escribir_celda(ws, r, 3, desc, font=font_normal, alignment=align_left)
+        escribir_celda(ws, r, 3, sanitizar_texto_excel(desc), font=font_normal, alignment=align_left)
         escribir_celda(ws, r, 4, resultado.get("cantidad", 0),
                        font=font_normal, alignment=align_center, number_format="#,##0.00")
         escribir_celda(ws, r, 5, resultado.get("unidad_entrada", ""),

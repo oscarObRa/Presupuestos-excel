@@ -18,13 +18,13 @@ llm:
   model: deepseek-chat               # DeepSeek directo. OpenRouter: deepseek/deepseek-chat
   base_url: ""                       # vacío = autodetecta según provider
   api_key_env: ""                    # vacío = usa DEEPSEEK_API_KEY / OPENROUTER_API_KEY
-  max_tokens: 2048
+  max_tokens: 4096
   temperature: 0
   lote: 8                            # conceptos por llamada
   max_items: 200                     # tope de conceptos a resolver por IA
   max_candidatos: 8                  # candidatos por concepto que se envían al modelo
   expansion: true                    # fase 1: la IA propone consultas de búsqueda antes de elegir
-  max_consultas: 6                   # consultas de búsqueda (IA + deterministas) por concepto
+  max_consultas: 8                   # consultas de búsqueda (IA + deterministas) por concepto
   auto_aplicar: true                 # aplicar la clave elegida por la IA al presupuesto
 
 # --- FASAR ---

@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-04 (B-16..B-25 hechos; modelo vivo sin snapshots)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-24 (P0 y P1 cerrados: B-28..B-39 HECHOS)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -71,6 +71,19 @@ la especificación funcional o aquí, no existe.
 | B-25 | **Modelo vivo: la BD canónica es la única fuente (sin snapshots)** | `HECHO` | implementado 2026-12-04; `PONTEM_COSTOS_DB` de usuario; catálogo+APUs de la BD viva; ver §3 |
 | B-26 | **Dimensiones como números (equivalencias m/cm/mm/pulg), no como texto** | `HECHO` | implementado 2026-12-04; `src/especificacion.py`; dimensión distinta no confirma; ver §3 |
 | B-27 | **Nomenclatura de proyecto (`ZA.01`, `V-01`) como etiqueta, no como contenido** | `PENDIENTE` | diseño acordado 2026-12-04; falta implementar; ver §3 |
+| B-28 | **[P0] Doble cobro de Indirectos/Utilidad y Financiamiento ignorado** | `HECHO` | implementado 2026-12-24; APU integra CD+Ind+Fin+Util; Presupuesto suma+IVA; ver §3 |
+| B-29 | **[P0] Excluir `Revision`/`Explosion` del PDF y agregar `CoInitialize` COM** | `HECHO` | implementado 2026-12-24; `pdf_export.py` + `validador.py`; tests en verde; ver §3 |
+| B-30 | **[P0] Reparar `Portada`: claves de `proyecto`, hardcodes ICEL y cláusula IVA** | `HECHO` | implementado 2026-12-24; datos reales + `VisualDNA` + cláusula 2.3; ver §3 |
+| B-31 | **[P0] Reparar `generar_plantilla.py` (`IndentationError` + fórmula circular)** | `HECHO` | implementado 2026-12-24; 10 cols `A:J` alineadas + añadido a `ci.yml`; ver §3 |
+| B-32 | **[P0] Colisiones por `id_entrada` duplicado en constructor, workbench y LLM** | `HECHO` | implementado 2026-12-24; tokens únicos en todo el pipeline + tests; ver §3 |
+| B-33 | **[P0] Endurecer `src/llm.py`: guardrails, prompts, precios, reintentos y secretos** | `HECHO` | implementado 2026-12-24; bloqueo dimensiones, sin precios, 429/5xx, reasoner, progreso; ver §3 |
+| B-34 | **[P1] Estabilizar y acelerar `app.py` (caché, diálogos y temporales)** | `HECHO` | implementado 2026-12-24; caché Apu, `dialogo_apu` sin global, editor base, `finally`; ver §3 |
+| B-35 | **[P1] Endurecer `apu_headless_client.py` (`venv` de `PU_LAB` + `--request-file`)** | `HECHO` | implementado 2026-12-24; autodetección `venv` + `--request-file` seguro; tests en verde; ver §3 |
+| B-36 | **[P1] SQLite thread-safety y orden BD viva en `src/apu_db.py`** | `HECHO` | implementado 2026-12-24; conexiones por consulta (`closing`) + BD viva prioritaria; ver §3 |
+| B-37 | **[P1] Corregir bugs de `src/matcher.py` (alcance en stopwords, `SACO`, unidad)** | `HECHO` | implementado 2026-12-24; alcance preservado, `SACO`/`SACOS`, filtro unidad; tests en verde; ver §3 |
+| B-38 | **[P1] Sanitizar inyección de fórmulas Excel en textos libres** | `HECHO` | implementado 2026-12-24; `sanitizar_texto_excel` en `estilos.py`/`constructor.py`; tests en verde; ver §3 |
+| B-39 | **[P1] Alinear README/CLI/CI y crear `.env.example` + `AGENTS.md`** | `HECHO` | implementado 2026-12-24; `.env.example`, `AGENTS.md`, `README.md`, `presupuestar.py`, `ci.yml`; ver §3 |
+| B-40 | **[P2] Desacoplar `app.py` a capa de servicios antes de migrar a PySide6** | `PENDIENTE` | auditoría 2026-12-24; no migrar antes de Fase 2/3 y P0/P1; ver §3 |
 
 ---
 
@@ -894,6 +907,285 @@ código distinto y spec distinta con código igual.
 
 ---
 
+### B-28 · [P0] Doble cobro de Indirectos/Utilidad y Financiamiento ignorado — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).** Error financiero en la cadena de cálculo
+de `Presupuesto` y `workbench`:
+
+- `src/constructor.py` (`_escribir_hoja_apu`, líneas 801–824) calcula en cada
+  hoja APU `PU DE VENTA = CD + Indirectos + Utilidad` (~1.2852 × CD).
+- En modo por defecto (`usar_pu_oficial=False`), `escribir_presupuesto` liga la
+  columna `P.U.` de `Presupuesto` a ese `PU DE VENTA` y luego el pie de totales
+  (líneas 1538–1567) suma los importes como `"Costo Directo"` y **vuelve a
+  aplicar Indirectos y Utilidad** (`1.2852 × 1.2852 = 1.6517× CD`, +28.5 % de
+  sobrecargo duplicado). `src/workbench.py::tabla_presupuesto` replica el mismo
+  doble cobro.
+- Si `usar_pu_oficial=True`, ocurre lo mismo si `v_concepto_pu.precio_unitario`
+  ya viene como PU de venta.
+- Además, `Financiamiento` (`Variables!B14`, default `1.35 %`) se captura en
+  UI/CLI y se escribe en `Variables`, pero **no entra en ninguna fórmula** de
+  APU, `Presupuesto` ni `workbench.py`.
+
+**Acción requerida:**
+
+- Definir la convención financiera única con el usuario:
+  **(A)** cada APU entrega `PU DE VENTA` (CD + Indirectos + Financiamiento +
+  Utilidad) y `Presupuesto` suma Importes + IVA sin volver a cargar sobrecosto;
+  o **(B)** los conceptos cotizan a Costo Directo y el sobrecosto (Indirectos +
+  Financiamiento + Utilidad) se aplica una sola vez al pie de `Presupuesto`.
+- Alinear `src/constructor.py`, `src/workbench.py`, `src/validador.py` y los
+  tests de cuadre aritmético (`test_constructor.py`, `test_workbench.py`,
+  `test_validador.py`).
+
+**Criterio de aceptación:** en modo APU y en modo oficial, Indirectos,
+Financiamiento y Utilidad se aplican **exactamente una vez** y coinciden entre
+hoja APU, `Presupuesto`, `Portada` y vista previa del workbench.
+
+---
+
+### B-29 · [P0] Excluir `Revision`/`Explosion` del PDF y agregar `CoInitialize` COM — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).**
+
+- `src/pdf_export.py::_hojas_a_imprimir` (líneas 25–39) selecciona hojas por
+  exclusión usando un conjunto `fijas` que **no incluye `"revision"` ni
+  `"explosion"`**. Como `app.py` exporta con `incluir_revision=True`, el PDF
+  entregable al cliente imprime la hoja interna `Revision` (scores, confianza y
+  motivos de IA, diferencias `PU oficial vs PU APU`).
+- Tanto `src/pdf_export.py` como `src/validador.py::_recalcular_excel` usan
+  `win32com.client.DispatchEx("Excel.Application")` sin
+  `pythoncom.CoInitialize()` / `CoUninitialize()`, lo cual puede fallar al
+  invocarse desde hilos secundarios de Streamlit.
+
+**Criterio de aceptación:** el PDF final contiene solo `Portada`, `Presupuesto`
+y hojas `APU_*` (nunca `Revision` ni `Explosion`); test unitario sobre
+`_hojas_a_imprimir`; llamadas COM protegidas con `CoInitialize`/`CoUninitialize`.
+
+---
+
+### B-30 · [P0] Reparar `Portada`: claves de `proyecto`, hardcodes ICEL y cláusula IVA — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).** En `src/constructor.py::escribir_portada`
+(líneas 913–936 y 1170–1245):
+
+- Lee `proyecto["cliente_nombre"]`, `proyecto["proyecto_nombre"]` y
+  `proyecto["ciudad_fecha"]`, pero `app.py` y `presupuestar.py` pasan
+  `cliente`, `nombre` y `fecha`. Resultado: `Att'n:` sale en blanco y la fecha
+  queda fija en `"Chihuahua, Chih., 22 de noviembre de 2026"`.
+- Datos fiscales, dirección, texto introductorio y firmante (`Ing. Noé J. Sáenz
+  Chávez`) están hardcodeados a ICEL en vez de leerse de `self.dna` /
+  `proyecto`.
+- Cláusula `2.3` dice *"Los precios incluyen IVA (16%)"*, contradiciendo el
+  bloque Subtotal + IVA (16%) = Total justo arriba.
+
+**Criterio de aceptación:** la `Portada` refleja los datos reales del proyecto
+(`cliente`, `nombre`, `fecha`), toma identidad corporativa de `VisualDNA`, y
+las condiciones comerciales son consistentes con el desglose de IVA.
+
+---
+
+### B-31 · [P0] Reparar `generar_plantilla.py` (`IndentationError` + fórmula circular) — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).**
+
+- `python -m py_compile generar_plantilla.py` falla con
+  `IndentationError: unexpected indent` en la línea 583.
+- En la misma función (líneas 541–558), `formula_jornal` se escribe en la
+  columna `C` pero referencia `C{r}` (referencia circular) y busca categorías en
+  columnas desfasadas respecto a las columnas escritas.
+- El fallo pasó desapercibido porque `.github/workflows/ci.yml` no incluye
+  `generar_plantilla.py` en `compileall`.
+
+**Criterio de aceptación:** `generar_plantilla.py` compila y genera
+`plantillas/machote.xlsx` válido (verificado con `validador.py` y sin
+referencias circulares), y el CI valida su compilación.
+
+---
+
+### B-32 · [P0] Colisiones por `id_entrada` duplicado en constructor, workbench y LLM — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).** Aunque `src/workbench.py` introduce
+tokens únicos (`id`, `id#2`…) para filas con el mismo `id_entrada`:
+
+- `src/workbench.py::overrides_apu` (líneas 298–308) colapsa por `id_entrada`.
+- `src/constructor.py::preparar_apus` (líneas 183–202) indexa `apu_por_clave`,
+  `apu_sheet` y `apu_pu_cell` por `id_entrada`.
+- `src/llm.py::resolver` y `aplicar_sugerencias` (líneas 473, 520, 745) indexan
+  por `id_entrada`.
+
+Si el archivo de entrada repite un `id` (o viene vacío), la segunda fila
+sobreescribe el APU o la sugerencia de IA de la primera.
+
+**Criterio de aceptación:** todo el flujo (LLM, overrides de workbench y
+constructor de hojas APU) identifica cada concepto por token único; prueba
+automatizada con dos filas compartiendo `id_entrada`.
+
+---
+
+### B-33 · [P0] Endurecer `src/llm.py`: guardrails, prompts, precios, reintentos y secretos — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).** Revisión completa del pipeline de IA en
+dos etapas (`src/llm.py` + `config.yaml`):
+
+1. **Guardrail programático de dimensiones:** `SYSTEM_PROMPT` Regla 4 prohíbe
+   elegir candidatos con `dimensiones == "distintas"`, pero
+   `aplicar_sugerencias()` no lo valida en código. Debe rechazar o topar debajo
+   de `CONFIANZA_MIN_IA` si `c_cand.get("dimensiones") == "distintas"`.
+2. **No enviar precios al LLM:** `_payload_candidato()` (línea 696) envía
+   `precio_unitario` a APIs de terceros (DeepSeek/OpenRouter) sin que el prompt
+   lo use. Eliminarlo alinea este repo con la regla financiera de `PU_LAB`.
+3. **Defensa contra prompt injection:** añadir instrucción explícita en
+   `EXPANSION_SYSTEM_PROMPT` y `SYSTEM_PROMPT` tratando el JSON de conceptos
+   solo como datos no confiables e ignorando instrucciones embebidas.
+4. **Reintentos HTTP 429/5xx y visibilidad de fallos parciales:** `_peticion()`
+   solo reintenta excepciones de red, no `429`/`500`/`502`/`503`/`504`. Si el
+   primer lote pasa y los demás fallan, `resolver()` no avisa ni registra
+   `lotes_fallidos` en `stats`.
+5. **Truncamiento JSON y compatibilidad `deepseek-reasoner`/`r1`:** `max_tokens`
+   en 2048 es estrecho para lotes de 8 conceptos con alternativas y ajustes, y
+   los modelos de razonamiento fallan o se truncan con `temperature: 0` /
+   `response_format: json_object` / 2048 tokens.
+6. **Eliminar doble expansión redundante:** `llm.resolver()` llama a
+   `expandir_consulta_determinista` (3 consultas) y recorta `max_consultas=6`
+   descartando la mitad de las 4–8 consultas pedidas en el prompt; además cada
+   consulta llama a `matcher.candidatos_para_ia()`, que vuelve a ejecutar
+   `expandir_consulta_determinista` adentro (3× trabajo redundante).
+7. **Progreso por lote (pendiente de B-17):** agregar callback opcional
+   `on_progreso(lote_actual, total_lotes)` en `resolver()` para mostrar barra
+   de progreso real en Streamlit/CLI.
+8. **Rutas de secretos relativas al repo:** `_leer_env_archivo()` lee `.env` y
+   `.secrets/` relativos al `cwd` en vez de a la raíz del repo
+   (`Path(__file__).resolve().parents[1]`).
+
+**Criterio de aceptación:** tests unitarios en `tests/test_llm.py` cubriendo
+bloqueo de `dimensiones == "distintas"`, ausencia de `precio_unitario` en el
+payload enviado al LLM, manejo de HTTP 429/5xx con registro de errores
+parciales en `stats`, y carga de secretos desde otro `cwd`.
+
+---
+
+### B-34 · [P1] Estabilizar y acelerar `app.py` (caché, diálogos y temporales) — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).**
+
+- `dialogo_completar_con_apu` (línea 983) ejecuta `apu_headless_obtener(codigo)`
+  (subproceso completo a `PU_LAB`) en **cada rerun** del diálogo al escribir o
+  editar celdas. Cachear la respuesta en `st.session_state` por código y
+  refrescar solo tras escrituras o botón "Recargar".
+- `dialogo_apu` (líneas 722–735) referencia la variable global `df_rev` definida
+  550 líneas después dentro de `tab_rev`: pasar los valores requeridos como
+  argumentos o calcularlos dentro del diálogo.
+- Evitar recalcular `tabla_presupuesto` dos veces por rerun (`tab_pres` y
+  `tab_exp`) y cachear cargas de `datos_locales/` y `config.yaml`.
+- En `tab_pres` (líneas 1732–1736), `firma_pu` incluye los valores editados en
+  el `key` de `st.data_editor`, reseteando scroll y foco en cada edición.
+- En el editor de líneas de APU (líneas 696–719 y 1785–1806), comparar las
+  ediciones contra el APU **original** sin overrides para permitir revertir un
+  campo a su valor original limpiando el override.
+- En fase 1 (líneas 447–513), envolver el `.xlsx` temporal en `try ... finally`
+  para no dejar archivos huérfanos si falla el análisis o se ejecuta `st.stop()`.
+
+---
+
+### B-35 · [P1] Endurecer `apu_headless_client.py` (`venv` de `PU_LAB` + `--request-file`) — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).**
+
+- `python_ejecutable()` usa `sys.executable` (el `venv` de `Presupuestos-excel`)
+  cuando `PONTEM_APU_PYTHON` no está definida, lo que rompe si `PU_LAB` tiene
+  dependencias propias en su `venv`. Autodetectar `PU_LAB/venv/Scripts/python.exe`
+  (y `.venv`) antes de caer a `sys.executable`.
+- Comandos con texto libre (`generar`, `normalizar`, `rechazar`) pasan textos
+  del usuario como argumentos CLI; si se invoca `apu_headless.bat`, `cmd.exe`
+  interpreta metacaracteres (`&`, `|`, `%VAR%`, `>`) y limita a 8,191 chars.
+  Enviar payloads por `--request-file` JSON (como ya hacen `editar-componentes`
+  y `crear-insumo-faltante`).
+
+---
+
+### B-36 · [P1] SQLite thread-safety y orden BD viva en `src/apu_db.py` — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).**
+
+- `CanonicoProvider` guarda un `sqlite3.Connection` persistente en `self._conn`
+  dentro de `st.session_state["apu_provider"]`: riesgo de
+  `sqlite3.ProgrammingError` entre hilos de Streamlit y fuga del handle de
+  archivo en Windows al reiniciar sesión (`nueva_sesion()` no llama `cerrar()`).
+  Abrir y cerrar la conexión por consulta (o usar `contextlib.closing`) una vez
+  que las vistas ya se cachean en memoria.
+- En `_descubrir_db(repo=None)` (líneas 118–125), `_version_snapshot(r2)` se
+  agrega **antes** que `Path(r2) / "costos_canonico.db"`, invirtiendo la
+  prioridad del modelo vivo (B-25).
+
+---
+
+### B-37 · [P1] Corregir bugs de `src/matcher.py` (alcance en stopwords, `SACO`, unidad) — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).**
+
+- `STOPWORDS` (líneas 67–93) tiene el mismo bloque pegado **3 veces seguidas** e
+  incluye palabras críticas de alcance (`suministro`, `instalacion`,
+  `colocacion`), lo que permite que el matcher auto-confirme *"Suministro de X"*
+  contra *"Suministro y colocación de X"* antes de llegar al LLM (contradiciendo
+  la Regla 5 de `SYSTEM_PROMPT`).
+- `normalizar_unidad` (línea 62) mapea `"SACO": "SAC"` pero `"SACOS": "SACO"`,
+  dejando singular y plural incompatibles entre sí.
+- `_emparejar_uno` (línea 253) llama `self.cliente.buscar(desc_entrada,
+  limite=10)` sin pasar `unidad=unidad_entrada`, perdiendo candidatos válidos
+  cuando el top-10 pertenece a otras unidades.
+
+---
+
+### B-38 · [P1] Sanitizar inyección de fórmulas Excel en textos libres — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).** Ni `src/estilos.py::escribir_celda` ni
+`src/constructor.py` sanean textos libres (descripciones de entrada del cliente,
+notas, `motivo_ia`, `ajustes_ia`) que inicien con `=`, `+`, `-` o `@`. Agregar
+un helper `sanitizar_texto_excel(valor)` (prefijando `'` cuando corresponde) en
+las celdas de texto no-fórmula.
+
+---
+
+### B-39 · [P1] Alinear README/CLI/CI y crear `.env.example` + `AGENTS.md` — `HECHO`
+
+**Hallazgo de auditoría (2026-12-24).**
+
+- **`.env.example` inexistente:** lo citan `README.md`, `config.yaml` y
+  `presupuestar.py`, pero falta en el repo (y `secrets.env` en raíz no lo lee
+  `src/llm.py`). Crear `.env.example` documentando `LLM_PROVIDER`, `LLM_MODEL`,
+  `DEEPSEEK_API_KEY` / `OPENROUTER_API_KEY` y las variables `PONTEM_*`.
+- **Alinear `README.md` con el código real:** dependencias reales
+  (`requirements.txt` vs `pydantic`/`formulas`/`anthropic`), modo PU por defecto
+  (`cotizar_apu=True` vs texto que dice PU oficial por defecto), `incluir_revision`
+  en CLI (`presupuestar.py:444` usa `False` mientras avisa revisar `Revision`),
+  carpeta de salida CLI (`usar_timestamp=False` en carpeta origen vs `salidas/`),
+  documentar o retirar `plantilla_presupuesto.py` y retirar `PLAN_WORKBENCH.md`
+  de `main`.
+- **Completar CI (`.github/workflows/ci.yml`):** instalar `pandas` y `requests`,
+  compilar `generar_plantilla.py` y añadir chequeo de linter (`ruff`).
+- **Instrucciones para agentes (`AGENTS.md`):** crear un `AGENTS.md` conciso en
+  raíz con las invariantes del proyecto (read-only a canónica, política fija
+  75/65/35/60, no enviar precios al LLM, `VisualDNA`, convención de sobrecosto)
+  para evitar regresiones entre sesiones.
+
+---
+
+### B-40 · [P2] Desacoplar `app.py` a capa de servicios antes de migrar a PySide6 — `PENDIENTE`
+
+**Decisión de auditoría (2026-12-24).** **No conviene migrar a PySide6 todavía**
+mientras falten los arreglos P0/P1 del core y la definición del contrato de
+staging SQL (Fase 2). Para no desperdiciar trabajo en Streamlit y preparar la
+migración sin fricción:
+
+- Extraer de `app.py` una capa de servicios (`src/sesion_service.py` o ampliar
+  `src/workbench.py`) que encapsule análisis, aplicación de IA, edición de APU,
+  operaciones con `apu_headless` y exportación, dejando `app.py` como vista
+  delgada.
+- Ejecutar la migración a PySide6 (Fase 4) una vez cerrados B-28..B-39,
+  `costos_staging.db` (Fase 2) y validación con presupuestos reales (Fase 3).
+
+---
+
 ## 4. Requerimientos al repo `C:\Pontem_dev\costeo` — `REQUIERIE COSTEO`
 
 Documento completo (con métricas verificadas):
@@ -940,11 +1232,17 @@ R-11 > R-3 > R-2 > R-1 > R-8 > R-6 > R-7 > R-10 > R-4 > R-5.
 | **El retorno a costeo es un artefacto JSON, no escritura directa en la canónica** | la BD es regenerable (`--con-migracion` borra cambios manuales) y el contrato prohíbe escribir en ella |
 | **El exportador lee el `.xlsx` editado, no el modelo en memoria** | el dato nuevo lo deja el usuario en el libro; el libro no guarda el costo original, hay que compararlo contra la canónica |
 | **El consumidor aplica, costeo decide** | cada cambio de precio pasa por revisión humana en el repo dueño del modelo |
+| **Posponer migración a PySide6 hasta cerrar P0/P1 y Fase 2 (staging)** | migrar antes duplicaría trabajo con contratos en movimiento y trasladaría bugs del core al nuevo frontend; primero se extrae capa de servicios (B-40) |
 
 ### Riesgos
 
 | Riesgo | Impacto | Mitigación |
 |---|---|---|
+| Doble aplicación de Indirectos/Utilidad y Financiamiento omitido (B-28) | presupuestos inflados ~28.5 % en modo APU por defecto | definir convención única y alinear constructor/workbench/validador |
+| Hoja `Revision` incluida en el PDF cliente (B-29) | expone scores internos, IA y divergencias al cliente | agregar `revision` y `explosion` a `fijas` en `pdf_export.py` |
+| `generar_plantilla.py` con `IndentationError` y fórmula circular (B-31) | instalaciones limpias o regeneración de plantilla fallan | reparar script e incluirlo en `ci.yml` |
+| `precio_unitario` enviado al LLM y falta de guardrail para `dimensiones == "distintas"` (B-33) | fuga de precios internos a APIs externas y auto-confirmación con medidas distintas | eliminar precio del payload LLM y validar dimensiones en código |
+| Subprocesos `apu_headless` en cada rerun y `sys.executable` del repo equivocado (B-34/B-35) | UI lenta en el diálogo de Apu y posibles `ModuleNotFoundError` en `PU_LAB` | cachear en `session_state` y autodetectar `venv` de `PU_LAB` |
 | GitHub conserva los objetos no referenciados tras el force push (hasta ~90 días) | el blob de 12.3 MB puede seguir accesible por SHA | B-10: pedir purga a soporte de GitHub |
 | La canónica trae 6,693 APUs (2026-12-04); el fallback de matrices cubre el resto | sin acceso a `G:\Mi unidad\Costos\PU2026\` se pierde el desglose fallback | R-1..R-3 y R-10 |
 | El `$/Jornal` se edita a mano | error humano en el costo de mano de obra | el validador avisa si una cuadrilla queda en $0 |

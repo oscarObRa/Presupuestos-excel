@@ -33,6 +33,8 @@ EMPRESA_DOMICILIO = [
     "Edificio Corporativo Distrito 1",
     "Chihuahua, Chih.",
 ]
+EMPRESA_FIRMANTE = "Ing. Noé J. Sáenz Chávez"
+EMPRESA_CARGO_FIRMANTE = "Director Operativo"
 
 # === RETÍCULA DE CARÁTULA (17 columnas A:Q) ===
 GRID_COLUMNS = [
@@ -97,6 +99,8 @@ class ICELVisualDNA(BaseVisualDNA):
     NOMBRE_EMPRESA: str = EMPRESA_NOMBRE
     RFC: str = EMPRESA_RFC
     DOMICILIO: list = None  # se completa en __post_init__ (lista mutable)
+    FIRMANTE: str = EMPRESA_FIRMANTE
+    CARGO_FIRMANTE: str = EMPRESA_CARGO_FIRMANTE
 
     # --- Retícula ---
     GRID_COLUMNS: list = None

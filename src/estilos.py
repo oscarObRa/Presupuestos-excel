@@ -121,6 +121,24 @@ def merge_y_escribir(ws, rango, valor, font=None, fill=None, alignment=None):
     return celda
 
 
+def sanitizar_texto_excel(valor):
+    """Previene inyección de fórmulas Excel en celdas de texto libre (B-38).
+
+    Si una cadena no es el marcador '-' y su primer carácter no vacío es
+    '=', '+', '-' o '@', antepone un apóstrofe simple (') para que Excel la
+    trate estrictamente como texto literal. No debe llamarse sobre fórmulas
+    intencionales generadas por el constructor.
+    """
+    if not isinstance(valor, str):
+        return valor
+    s = valor.lstrip()
+    if not s or s == "-":
+        return valor
+    if s[0] in ("=", "+", "-", "@"):
+        return "'" + valor
+    return valor
+
+
 def escribir_celda(ws, fila, col, valor, font=None, fill=None, alignment=None,
                    number_format=None, border=None):
     """Asigna valor y estilos a una celda individual."""

@@ -453,6 +453,7 @@ def main(
 
     # Construir
     paso(2, "Construyendo presupuesto...")
+    incluir_rev = bool(stats["dudosos"] > 0 or stats["sin_match"] > 0)
     ruta_salida = construir_presupuesto(
         ruta_plantilla=str(PLANTILLA_DEFAULT),
         proyecto=proyecto,
@@ -460,7 +461,7 @@ def main(
         carpeta_salida=str(carpeta_origen),  # misma carpeta que el archivo origen
         usar_timestamp=False,
         apu_provider=apu_prov,
-        incluir_revision=False,
+        incluir_revision=incluir_rev,
         validar=True,
         recalcular=True,
         usar_pu_oficial=not cotizar_apu,

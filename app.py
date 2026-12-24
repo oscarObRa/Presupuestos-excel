@@ -157,7 +157,14 @@ _DEFAULTS = {
     "export_xlsx": None,
     "export_pdf": None,
     "apu_borradores": {},
+    "apu_borradores_cache": {},
 }
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def _cargar_llm_cfg_cached(config_path: str) -> dict:
+    from src.llm import cargar_config_llm
+    return cargar_config_llm(config_path)
 
 
 def init_estado():
@@ -167,6 +174,13 @@ def init_estado():
 
 
 def nueva_sesion():
+    apu_prov_prev = st.session_state.get("apu_provider")
+    if apu_prov_prev is not None and hasattr(apu_prov_prev, "canonico"):
+        try:
+            apu_prov_prev.canonico.cerrar()
+        except Exception:
+            pass
+    _borrar_vista()
     for k in _DEFAULTS:
         st.session_state.pop(k, None)
     init_estado()
@@ -283,8 +297,8 @@ with st.sidebar:
     st.divider()
     st.subheader("🤖 IA (opcional)")
     try:
-        from src.llm import cargar_config_llm, ClienteLLM
-        _llm_cfg = cargar_config_llm(str(SCRIPT_DIR / "config.yaml"))
+        from src.llm import ClienteLLM
+        _llm_cfg = _cargar_llm_cfg_cached(str(SCRIPT_DIR / "config.yaml"))
         _llm = ClienteLLM(_llm_cfg)
         st.caption(_llm.estado())
         usar_ia = st.checkbox("Usar IA para dudosos / sin coincidencia", value=False,
@@ -409,6 +423,7 @@ if st.session_state["fase"] != "workbench":
         if archivo is None:
             st.error("Primero selecciona un archivo de entrada.")
         else:
+            ruta_entrada = None
             try:
                 with st.status("Analizando conceptos...", expanded=True) as status:
                     with tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx") as tmp:
@@ -451,9 +466,20 @@ if st.session_state["fase"] != "workbench":
                             try:
                                 from src.llm import CONFIANZA_MIN_IA, aplicar_sugerencias
                                 ia_stats: dict = {}
+                                prog_ia = st.progress(0.0, text="IA: iniciando...")
+
+                                def _on_prog_ia(etapa: str, actual: int, total: int):
+                                    frac = min(1.0, max(0.0, actual / max(1, total)))
+                                    etq = "expansión" if etapa == "expansion" else "selección"
+                                    prog_ia.progress(
+                                        frac,
+                                        text=f"IA ({etq}): lote {actual}/{total}",
+                                    )
+
                                 sugerencias = _llm.resolver(
                                     resultados, buscar=matcher.candidatos_para_ia,
-                                    stats=ia_stats)
+                                    stats=ia_stats, on_progreso=_on_prog_ia)
+                                prog_ia.empty()
                                 aplicadas = aplicar_sugerencias(
                                     resultados, cost_client, sugerencias,
                                     auto_aplicar=_llm_cfg.get("auto_aplicar", True),
@@ -472,6 +498,10 @@ if st.session_state["fase"] != "workbench":
                                     f"{ia_stats['enviados']} enviados → "
                                     f"{len(sugerencias)} sugerencias → "
                                     f"{aplicadas} aplicadas → quedan {quedan}")
+                                if ia_stats.get("lotes_fallidos"):
+                                    st.warning(
+                                        f"{ia_stats['lotes_fallidos']} lote(s) de IA fallaron "
+                                        f"parcialmente: {'; '.join(ia_stats.get('errores_lote') or [])[:250]}")
                                 if ia_stats.get("tope_alcanzado"):
                                     st.warning(
                                         f"Se alcanzó el tope de {ia_stats['tope']} "
@@ -483,7 +513,6 @@ if st.session_state["fase"] != "workbench":
                     stats = matcher.stats_matcheo(resultados)
                     status.update(label="Análisis completo", state="complete")
 
-                os.unlink(ruta_entrada)
                 st.session_state["conceptos"] = conceptos
                 st.session_state["resultados"] = resultados
                 st.session_state["tokens"] = tokens_resultados(resultados)
@@ -503,6 +532,12 @@ if st.session_state["fase"] != "workbench":
             except Exception as e:
                 st.error(f"Error: {e}")
                 st.code(traceback.format_exc())
+            finally:
+                if ruta_entrada and os.path.exists(ruta_entrada):
+                    try:
+                        os.unlink(ruta_entrada)
+                    except OSError:
+                        pass
 
     st.divider()
     st.caption("Presupuestador PONTEM · Workbench de revisión · "
@@ -525,8 +560,16 @@ proyecto = proyecto_actual()
 # Resultados con correcciones aplicadas (nunca se muta el original)
 resultados = aplicar_correcciones(resultados_base, correcciones, tokens,
                                   cliente=cost_client, apu_provider=apu_prov)
-apus = cargar_apus(resultados, tokens, apu_prov, correcciones)
+apus_originales = cargar_apus(resultados, tokens, apu_prov)
+apus = {
+    tok: aplicar_lineas_apu(apu, (correcciones.get(tok) or {}).get("lineas"))
+    for tok, apu in apus_originales.items()
+}
 resumen = resumen_estados(resultados)
+# Precalcular tabla_presupuesto una sola vez por rerun (se usa en tab_pres y tab_exp: B-34)
+df_pres_global, totales_global = tabla_presupuesto(
+    resultados, tokens, proyecto=proyecto, apus=apus,
+    usar_pu_oficial=usar_pu_oficial)
 
 firma_actual = firma_sesion(resultados_base, correcciones, proyecto, usar_pu_oficial)
 vista_path = st.session_state.get("vista_path")
@@ -599,6 +642,10 @@ if ia_stats:
                 f"conceptos con expansión IA: **{ia_stats.get('expandidos', 0)}** · "
                 f"conceptos con candidatos extra: **{ia_stats.get('candidatos_extra', 0)}**"
             )
+        if ia_stats.get("lotes_fallidos"):
+            st.warning(
+                f"{ia_stats['lotes_fallidos']} lote(s) fallaron durante la corrida: "
+                + "; ".join(ia_stats.get("errores_lote") or [])[:300])
         if ia_stats.get("tope_alcanzado"):
             st.warning(
                 f"Se alcanzó el tope de {ia_stats.get('tope')} por corrida: "
@@ -677,10 +724,14 @@ def _guardar_apu_correccion(tok: str, lineas: dict, usar_pu: bool, pu: float):
     st.session_state["correcciones"] = corr
 
 
-def _lineas_desde_editor(df_edit, apu, lineas_actuales: dict) -> dict:
-    """Traduce lo editado en la tabla de desglose a {linea: {cantidad, costo}}."""
-    lineas_nuevas = {k: dict(v) for k, v in (lineas_actuales or {}).items()}
-    insumos = apu.get("insumos") or []
+def _lineas_desde_editor(df_edit, apu_original, lineas_actuales: dict) -> dict:
+    """Traduce lo editado en la tabla de desglose a {linea: {cantidad, costo}} (B-34).
+
+    Compara contra el APU ORIGINAL (sin overrides previos) para que restaurar
+    un valor al original limpie el override en lugar de conservarlo.
+    """
+    lineas_nuevas: dict[str, dict] = {}
+    insumos = (apu_original or {}).get("insumos") or []
     for _, fila in df_edit.iterrows():
         try:
             i = int(fila["#"])
@@ -688,7 +739,7 @@ def _lineas_desde_editor(df_edit, apu, lineas_actuales: dict) -> dict:
             continue
         base = insumos[i] if 0 <= i < len(insumos) else {}
         clave_linea = str(i)
-        actual_linea = dict(lineas_nuevas.get(clave_linea) or {})
+        actual_linea: dict[str, float] = {}
         cant = fila.get("Cantidad")
         if cant is not None and not pd.isna(cant):
             if abs(float(cant) - float(base.get("cantidad", 0) or 0)) > 1e-9:
@@ -703,12 +754,13 @@ def _lineas_desde_editor(df_edit, apu, lineas_actuales: dict) -> dict:
 
 
 @st.dialog("🧾 APU del concepto", width="large")
-def dialogo_apu(tok: str):
+def dialogo_apu(tok: str, pu_ef: float = 0.0, importe_ef: float = 0.0):
     res = next((r for r in resultados if r.get("_token") == tok), None)
     if res is None:
         st.error("No se encontró el concepto.")
         return
     apu = apus.get(tok)
+    apu_orig = apus_originales.get(tok) or apu
     st.markdown(f"**{res.get('id_entrada', '')}** · {res.get('concepto_entrada', '')}")
     st.caption(
         f"Clave `{res.get('clave_sugerida', '')}` · "
@@ -718,8 +770,8 @@ def dialogo_apu(tok: str):
 
     m1, m2, m3 = st.columns(3)
     m1.metric("PU catálogo", f"${float(res.get('pu_sugerido') or 0):,.2f}")
-    m2.metric("PU efectivo", f"${_num(df_rev.loc[tok, 'pu_efectivo']):,.2f}")
-    m3.metric("Importe", f"${_num(df_rev.loc[tok, 'importe']):,.2f}")
+    m2.metric("PU efectivo", f"${float(pu_ef):,.2f}")
+    m3.metric("Importe", f"${float(importe_ef):,.2f}")
 
     lineas_actuales = dict((correcciones.get(tok) or {}).get("lineas") or {})
     lineas_nuevas = lineas_actuales
@@ -738,7 +790,7 @@ def dialogo_apu(tok: str):
                 "Importe": st.column_config.NumberColumn(format="$%.2f"),
             },
         )
-        lineas_nuevas = _lineas_desde_editor(df_edit, apu, lineas_actuales)
+        lineas_nuevas = _lineas_desde_editor(df_edit, apu_orig, lineas_actuales)
     else:
         st.info("Este concepto no tiene desglose de APU (concepto manual o sin "
                 "coincidencia). Puedes ajustar el PU local aquí abajo.")
@@ -869,6 +921,27 @@ def _apu_guardar_registro(tok: str, **cambios):
     else:
         mapa.pop(tok, None)
     st.session_state["apu_borradores"] = mapa
+
+
+def _apu_obtener_cached(codigo: str, *, forzar: bool = False) -> dict:
+    """Cachea `apu_headless obtener` en sesión para no lanzar un subproceso en cada clic (B-34)."""
+    cache = dict(st.session_state.get("apu_borradores_cache") or {})
+    if not forzar and codigo in cache:
+        return cache[codigo]
+    resp = apu_headless_obtener(codigo)
+    if resp.get("ok"):
+        cache[codigo] = resp
+        st.session_state["apu_borradores_cache"] = cache
+    return resp
+
+
+def _apu_invalidar_cache(codigo: str | None):
+    if not codigo:
+        return
+    cache = dict(st.session_state.get("apu_borradores_cache") or {})
+    if codigo in cache:
+        cache.pop(codigo, None)
+        st.session_state["apu_borradores_cache"] = cache
 
 
 def _valor_limpio(v):
@@ -1004,6 +1077,7 @@ def dialogo_completar_con_apu(tok: str):
                     else:
                         data = resp.get("data") or {}
                         codigo = data.get("borrador_codigo")
+                        _apu_invalidar_cache(codigo)
                         _apu_guardar_registro(
                             tok,
                             borrador_codigo=codigo,
@@ -1018,8 +1092,9 @@ def dialogo_completar_con_apu(tok: str):
     if not codigo:
         return
 
+    forzar_recarga = st.button("🔄 Recargar borrador desde PU_LAB", key=f"apu_reload_{tok}_{codigo}")
     try:
-        resp_o = apu_headless_obtener(codigo)
+        resp_o = _apu_obtener_cached(codigo, forzar=forzar_recarga)
     except ApuHeadlessError as exc:
         st.error(f"No se pudo consultar el borrador: {exc}")
         return
@@ -1089,6 +1164,7 @@ def dialogo_completar_con_apu(tok: str):
                 if not resp_e.get("ok"):
                     st.error(f"Apu rechazó los cambios: {apu_headless_error(resp_e)}")
                 else:
+                    _apu_invalidar_cache(codigo)
                     st.session_state[f"apu_seq_{tok}_{codigo}"] = seq + 1
                     st.success("Componentes guardados en el borrador (con diff registrado).")
                     st.rerun()
@@ -1150,6 +1226,7 @@ def dialogo_completar_con_apu(tok: str):
                     st.error(str(exc))
                 else:
                     if resp_f.get("ok"):
+                        _apu_invalidar_cache(codigo)
                         id_temp = (resp_f.get("data") or {}).get("id_temporal")
                         st.session_state[f"apu_ins_temp_{tok}_{codigo}"] = id_temp
                         st.success(f"Insumo pendiente creado: `{id_temp}`. Úsalo en la tabla de componentes con clave vacía.")
@@ -1216,6 +1293,7 @@ def dialogo_completar_con_apu(tok: str):
                 st.error(str(exc))
             else:
                 if resp_a.get("ok"):
+                    _apu_invalidar_cache(codigo)
                     _apu_guardar_registro(tok, estado=(resp_a.get("data") or {}).get("estado") or "aprobado")
                     st.success("Borrador aprobado en PU_LAB.")
                     st.rerun()
@@ -1230,6 +1308,7 @@ def dialogo_completar_con_apu(tok: str):
                 st.error(str(exc))
             else:
                 if resp_r.get("ok"):
+                    _apu_invalidar_cache(codigo)
                     _apu_guardar_registro(tok, estado="rechazado")
                     st.warning("Borrador rechazado.")
                     st.rerun()
@@ -1414,7 +1493,11 @@ with tab_rev:
             if st.button("🧾 Abrir APU de este concepto", key=f"abrir_apu_{tok_sel}",
                          help="Abre el desglose del APU y el PU local en una ventana "
                               "para verlo y guardarlo."):
-                dialogo_apu(tok_sel)
+                dialogo_apu(
+                    tok_sel,
+                    pu_ef=_num(df_rev.loc[tok_sel, "pu_efectivo"]),
+                    importe_ef=_num(df_rev.loc[tok_sel, "importe"]),
+                )
 
             _pu_sel = _num(df_rev.loc[tok_sel, "pu_efectivo"])
             if st.button(
@@ -1703,23 +1786,21 @@ with tab_rev:
 # ---------------------------------------------------------------------------
 with tab_pres:
     st.subheader("Vista previa calculada de la hoja Presupuesto")
-    st.caption("Reproduce las fórmulas del libro (CD → indirectos → utilidad → IVA). "
-               "La hoja literal generada está en **Hojas del libro**.")
+    st.caption(
+        "Cada PU integra Costo Directo + Indirectos + Financiamiento + Utilidad; "
+        "el Presupuesto suma los importes y aplica IVA una sola vez. "
+        "La hoja literal generada está en **Hojas del libro**."
+    )
 
-    df_pres, totales = tabla_presupuesto(
-        resultados, tokens, proyecto=proyecto, apus=apus,
-        usar_pu_oficial=usar_pu_oficial)
+    df_pres, totales = df_pres_global, totales_global
 
     def _money(v):
         return f"${v:,.2f}"
 
-    k1, k2, k3, k4, k5, k6 = st.columns(6)
-    k1.metric("Costo directo", _money(totales["costo_directo"]))
-    k2.metric("Indirectos", _money(totales["indirectos"]))
-    k3.metric("Utilidad", _money(totales["utilidad"]))
-    k4.metric("Total sin IVA", _money(totales["sin_iva"]))
-    k5.metric("IVA", _money(totales["iva"]))
-    k6.metric("Gran total", _money(totales["gran_total"]))
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Subtotal (sin IVA)", _money(totales["sin_iva"]))
+    k2.metric("IVA", _money(totales["iva"]))
+    k3.metric("Gran total (IVA incl.)", _money(totales["gran_total"]))
 
     if totales["outliers"]:
         st.warning(f"⚠️ {totales['outliers']} concepto(s) marcados como outlier "
@@ -1747,10 +1828,9 @@ with tab_pres:
     cols_pu = ["id", "concepto", "unidad", "clave",
                "pu_sugerido", "pu_manual", "pu_efectivo"]
     df_pu = df_rev[cols_pu].copy()
+    # Key estable por índice (no por valores editados) para no perder scroll/foco (B-34)
     firma_pu = hashlib.md5(
-        ("|".join(map(str, df_pu.index)) + "::"
-         + "|".join("" if pd.isna(v) else str(v) for v in df_pu["pu_manual"])
-         ).encode("utf-8")).hexdigest()[:8]
+        "|".join(map(str, df_pu.index)).encode("utf-8")).hexdigest()[:8]
     df_pu_edit = st.data_editor(
         df_pu,
         width="stretch",
@@ -1828,30 +1908,11 @@ with tab_apu:
             },
         )
 
-        # Volcar ediciones al dict de correcciones. Se compara contra el APU
-        # YA corregido que se está mostrando: si el valor no cambió, se
-        # conserva la corrección existente (no se borra ni se reescribe).
+        # Volcar ediciones comparando contra el APU ORIGINAL (sin overrides),
+        # así revertir un valor al original limpia el override (B-34).
         lineas_actuales = dict((correcciones.get(tok_apu) or {}).get("lineas") or {})
-        lineas_nuevas: dict[str, dict] = {k: dict(v) for k, v in lineas_actuales.items()}
-        insumos = apu.get("insumos") or []
-        for _, fila in df_apu_edit.iterrows():
-            try:
-                i = int(fila["#"])
-            except (TypeError, ValueError):
-                continue
-            base = insumos[i] if 0 <= i < len(insumos) else {}
-            clave_linea = str(i)
-            actual_linea = dict(lineas_nuevas.get(clave_linea) or {})
-            cant = fila.get("Cantidad")
-            if cant is not None and not pd.isna(cant):
-                if abs(float(cant) - float(base.get("cantidad", 0) or 0)) > 1e-9:
-                    actual_linea["cantidad"] = float(cant)
-            costo = fila.get("Costo unit.")
-            if costo is not None and not pd.isna(costo):
-                if abs(float(costo) - float(base.get("costo", 0) or 0)) > 1e-9:
-                    actual_linea["costo"] = float(costo)
-            if actual_linea:
-                lineas_nuevas[clave_linea] = actual_linea
+        apu_orig_tab = apus_originales.get(tok_apu) or apu
+        lineas_nuevas = _lineas_desde_editor(df_apu_edit, apu_orig_tab, lineas_actuales)
 
         if lineas_nuevas != lineas_actuales:
             corr = dict(correcciones)
@@ -1955,12 +2016,11 @@ with tab_exp:
         "Presupuesto) y el **PDF** es el entregable formal. Se generan **juntos** "
         "con las correcciones y el desglose actuales."
     )
-    df_pres_exp, totales_exp = tabla_presupuesto(
-        resultados, tokens, proyecto=proyecto, apus=apus,
-        usar_pu_oficial=usar_pu_oficial)
-    e1, e2 = st.columns(2)
-    e1.metric("Costo directo", f"${totales_exp['costo_directo']:,.2f}")
-    e2.metric("Gran total (IVA incl.)", f"${totales_exp['gran_total']:,.2f}")
+    df_pres_exp, totales_exp = df_pres_global, totales_global
+    e1, e2, e3 = st.columns(3)
+    e1.metric("Subtotal (sin IVA)", f"${totales_exp['sin_iva']:,.2f}")
+    e2.metric("IVA", f"${totales_exp['iva']:,.2f}")
+    e3.metric("Gran total (IVA incl.)", f"${totales_exp['gran_total']:,.2f}")
 
     if st.button("📦 Generar Excel + PDF finales", type="primary",
                  width="stretch"):

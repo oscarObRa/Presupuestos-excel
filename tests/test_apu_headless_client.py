@@ -183,6 +183,12 @@ def test_script_real_info():
     if not real.exists():
         print("  [SKIP] no hay PU_LAB en esta maquina")
         return
+    try:
+        with real.open("rb"):
+            pass
+    except PermissionError:
+        print("  [SKIP] sin permiso de lectura a PU_LAB en este entorno")
+        return
     previo = os.environ.pop("PONTEM_APU_HEADLESS", None)
     try:
         r = cli.info()
@@ -195,6 +201,44 @@ def test_script_real_info():
             os.environ["PONTEM_APU_HEADLESS"] = previo
 
 
+def test_venv_lab_y_request_file_seguro(tmp):
+    print("\n4b. B-35: autodeteccion de venv de PU_LAB y --request-file para texto largo/.bat")
+    lab_dir = Path(tmp) / "fake_pu_lab"
+    venv_py = lab_dir / "venv" / "Scripts" / "python.exe"
+    script_lab = lab_dir / "src" / "apu_headless.py"
+    venv_py.parent.mkdir(parents=True, exist_ok=True)
+    script_lab.parent.mkdir(parents=True, exist_ok=True)
+    venv_py.write_text("", encoding="utf-8")
+    script_lab.write_text("", encoding="utf-8")
+
+    prev_lab = os.environ.get("PONTEM_APU_LAB")
+    prev_py = os.environ.pop("PONTEM_APU_PYTHON", None)
+    prev_hl = os.environ.pop("PONTEM_APU_HEADLESS", None)
+    os.environ["PONTEM_APU_LAB"] = str(lab_dir)
+    try:
+        detectado = cli.python_ejecutable()
+        check(Path(detectado).resolve() == venv_py.resolve(),
+              f"autodetecta venv de PU_LAB: {detectado}")
+        # Texto > 4000 chars usa --request-file
+        check(cli._usar_request_file(["x" * 4500]) is True,
+              "texto largo activa --request-file")
+        # Wrapper .bat activa --request-file
+        os.environ["PONTEM_APU_HEADLESS"] = str(lab_dir / "apu_headless.bat")
+        check(cli._usar_request_file(["muro & calc"]) is True,
+              "wrapper .bat activa --request-file para evitar inyeccion cmd.exe")
+    finally:
+        if prev_lab is not None:
+            os.environ["PONTEM_APU_LAB"] = prev_lab
+        else:
+            os.environ.pop("PONTEM_APU_LAB", None)
+        if prev_py is not None:
+            os.environ["PONTEM_APU_PYTHON"] = prev_py
+        if prev_hl is not None:
+            os.environ["PONTEM_APU_HEADLESS"] = prev_hl
+        else:
+            os.environ.pop("PONTEM_APU_HEADLESS", None)
+
+
 def main():
     print("============================================================")
     print("CLIENTE APU_HEADLESS - contrato CLI local v1.0")
@@ -204,6 +248,7 @@ def main():
         test_request_file(tmp)
         test_errores_y_ruido(tmp)
         test_promover_confirmacion(tmp)
+        test_venv_lab_y_request_file_seguro(tmp)
         test_script_real_info()
     print("\n" + "=" * 60)
     if FALLOS:

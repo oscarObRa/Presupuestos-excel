@@ -492,94 +492,73 @@ def crear_hoja_cuadrillas(wb):
     """Hoja Cuadrillas — FUENTE MAESTRA de costos por jornal.
     
     Aquí se definen las cuadrillas y su $/Jornal EDITABLE directamente.
-    Insumos hará VLOOKUP a esta hoja para obtener el $/Jornal de cada cuadrilla.
-    APUs referencian a Insumos, que a su vez referencian a Cuadrillas.
-    
-    Estructura:
-    A: ID Cuadrilla | B: Nombre | C: $/Jornal (EDITABLE) | D: Descripción | E: Cant1 | F: Cat1 | G: Cant2 | H: Cat2 | I: Cant3 | J: Cat3 | K: Composición (texto)
+    Insumos hará VLOOKUP a esta hoja para obtener el $/Jornal (columna I) de cada
+    cuadrilla. APUs referencian a Insumos, que a su vez referencian a Cuadrillas.
+
+    Estructura (10 columnas A:J, alineada con constructor.py y validador.py):
+    A: ID | B: Cuadrilla | C: Cant. 1 | D: Categoría 1 | E: Cant. 2 |
+    F: Categoría 2 | G: Cant. 3 | H: Categoría 3 | I: $/Jornal | J: Descripción
     """
     ws = wb.create_sheet("Cuadrillas")
 
     # ---- Título ----
-    merge_y_escribir(ws, "A1:K1",
-                     "CUADRILLAS — Costos por jornal (FUENTE MAESTRA EDITABLE)",
-                     font=DNA().font_titulo(), fill=DNA().fill_azul_oscuro(), alignment=DNA().align_center())
-    for c in range(1, 12):
-        ws.cell(row=1, column=c).fill = DNA().fill_azul_oscuro()
-    ws.row_dimensions[1].height = 30
+    merge_y_escribir(ws, "A1:J1",
+                     "CUADRILLAS — Costos por jornal con SALARIO REAL (Sr del FASAR)",
+                     font=font_titulo_blanco, fill=fill_azul_oscuro, alignment=align_center)
+    for c in range(1, 11):
+        ws.cell(row=1, column=c).fill = fill_azul_oscuro
+    ws.row_dimensions[1].height = 28
 
-    merge_y_escribir(ws, "A2:K2",
-                     "FUENTE MAESTRA: Edite directamente el $/Jornal (col C). Insumos y APUs referencian esta hoja.",
-                     font=DNA().font_cuerpo(bold=True), alignment=align_left)
-    r = 3
+    merge_y_escribir(ws, "A2:J2",
+                     "El $/Jornal se calcula automáticamente desde Calculo_categoria. "
+                     "Para agregar una cuadrilla, inserta una fila y copia la fórmula de la columna I.",
+                     font=font_italica, alignment=align_left)
 
-    # ---- Headers ----
+    # ---- Headers (fila 4) ----
     headers_cuad = [
-        ("ID Cuadrilla", 14),
-        ("Nombre Cuadrilla", 30),
-        ("$/Jornal", 14),      # ← EDITABLE DIRECTAMENTE
-        ("Descripción", 40),
+        ("ID", 14),
+        ("Cuadrilla", 30),
         ("Cant. 1", 10),
         ("Categoría 1", 28),
         ("Cant. 2", 10),
         ("Categoría 2", 28),
         ("Cant. 3", 10),
         ("Categoría 3", 28),
-        ("Composición (texto)", 50),
+        ("$/Jornal", 14),
+        ("Descripción", 36),
     ]
     for i, (hdr, ancho) in enumerate(headers_cuad, 1):
-        escribir_celda(ws, 3, i, hdr, font=DNA().font_header(), 
-                       fill=DNA().fill_header_azul(), alignment=DNA().align_center())
+        escribir_celda(ws, 4, i, hdr, font=font_header_blanco,
+                       fill=fill_azul_medio, alignment=align_center)
         ws.column_dimensions[get_column_letter(i)].width = ancho
-    aplicar_borde(ws, 3, 1, 11)
-    r = 4
+    aplicar_borde(ws, 4, 1, 10)
+    r = 5
 
-    # ---- Filas de cuadrillas predefinidas (con $/Jornal calculado como valor inicial) ----
+    # ---- Filas de cuadrillas predefinidas (fila 5 en adelante) ----
     for cuad in CUADRILLAS_BASE:
         cuad_id, nombre, c1, cat1, c2, cat2, c3, cat3, desc = cuad
 
-        # Calcular $/Jornal inicial desde Calculo_categoria (valor inicial)
-        # Pero la celda C será EDITABLE por el usuario
         partes = [
-            f"C{r}*VLOOKUP(D{r},Calculo_categoria!A5:K50,11,FALSE)",
-            f"E{r}*VLOOKUP(F{r},Calculo_categoria!A5:K50,11,FALSE)",
+            f"C{r}*VLOOKUP(D{r},Calculo_categoria!$A$5:$K$50,11,FALSE)",
+            f"E{r}*VLOOKUP(F{r},Calculo_categoria!$A$5:$K$50,11,FALSE)",
         ]
         if c3 is not None and cat3 is not None:
-            partes.append(f"G{r}*VLOOKUP(H{r},Calculo_categoria!A5:K50,11,FALSE)")
-
+            partes.append(f"G{r}*VLOOKUP(H{r},Calculo_categoria!$A$5:$K$50,11,FALSE)")
         formula_jornal = "=" + "+".join(partes)
 
-        escribir_celda(ws, r, 1, cuad_id, font=fuente_normal, alignment=align_center)
-        escribir_celda(ws, r, 2, nombre, font=fuente_normal, alignment=align_left)
-        # Col C = $/Jornal - VALOR INICIAL (formula) PERO EDITABLE
-        escribir_celda(ws, r, 3, formula_jornal, 
-                       font=fuente_normal, alignment=align_right, number_format="$#,##0.00")
-        escribir_celda(ws, r, 4, desc, font=fuente_normal, alignment=align_left)
-        escribir_celda(ws, r, 5, c1, font=fuente_normal, alignment=align_center, number_format="0.00")
-        escribir_celda(ws, r, 6, cat1, font=fuente_normal, alignment=align_left)
-        escribir_celda(ws, r, 7, c2, font=fuente_normal, alignment=align_center, number_format="0.00")
-        escribir_celda(ws, r, 8, cat2, font=fuente_normal, alignment=align_left)
+        escribir_celda(ws, r, 1, cuad_id, font=font_normal, alignment=align_center)
+        escribir_celda(ws, r, 2, nombre, font=font_normal, alignment=align_left)
+        escribir_celda(ws, r, 3, c1, font=font_normal, alignment=align_center, number_format="0.00")
+        escribir_celda(ws, r, 4, cat1, font=font_normal, alignment=align_left)
+        escribir_celda(ws, r, 5, c2, font=font_normal, alignment=align_center, number_format="0.00")
+        escribir_celda(ws, r, 6, cat2, font=font_normal, alignment=align_left)
         if c3 is not None:
-            escribir_celda(ws, r, 10, c3, font=fuente_normal, alignment=align_center, number_format="0.00")
+            escribir_celda(ws, r, 7, c3, font=font_normal, alignment=align_center, number_format="0.00")
         if cat3 is not None:
-            escribir_celda(ws, r, 11, cat3, font=fuente_normal, alignment=align_left)
-        
-        # Composición texto
-        comp = f"{c1}x{cat1}"
-        if c2: comp += f" + {c2}x{cat2}"
-        if c3 and cat3: comp += f" + {c3}x{cat3}"
-        escribir_celda(ws, r, 12, comp, font=fuente_italica, alignment=align_left)
-
-        aplicar_borde(ws, r, 1, 12)
-        r += 1
-
-    # Fila de instrucción
-    r += 1
-    merge_y_escribir(ws, f"A{r}:L{r}",
-                     "INSTRUCCIÓN: Modifique directamente la columna C ($/Jornal) para actualizar costos. "
-                     "Insumos y APUs se recalculan automáticamente.",
-                     font=fuente_italica, alignment=align_left)
-
+            escribir_celda(ws, r, 8, cat3, font=font_normal, alignment=align_left)
+        escribir_celda(ws, r, 9, formula_jornal,
+                       font=font_negrita, alignment=align_right, number_format="$#,##0.00")
+        escribir_celda(ws, r, 10, desc, font=font_normal, alignment=align_left)
         aplicar_borde(ws, r, 1, 10)
         r += 1
 

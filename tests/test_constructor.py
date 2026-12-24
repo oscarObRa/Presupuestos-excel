@@ -63,11 +63,11 @@ def test_portada_sin_pie_de_totales():
             if isinstance(v, str):
                 etiquetas.append(v.strip())
         for prohibido in ("SUBTOTAL GENERAL (Costo Directo)", "Indirectos (% del CD)",
-                          "Utilidad (% del CD + CI)", "TOTAL SIN IVA", "IVA",
+                          "Utilidad (% del CD + CI)", "SUBTOTAL (SIN IVA)", "IVA",
                           "GRAN TOTAL (IVA INCLUIDO)"):
             # Solo se prohíbe dentro de la TABLA (antes del bloque financiero)
-            check(prohibido not in etiquetas[:etiquetas.index("Costo Directo")]
-                  if "Costo Directo" in etiquetas else True,
+            check(prohibido not in etiquetas[:etiquetas.index("Subtotal")]
+                  if "Subtotal" in etiquetas else True,
                   f"'{prohibido}' no aparece como concepto en la tabla")
         # El bloque financiero propio sí existe y refers al Presupuesto
         fila_total = next((r for r in range(1, ws.max_row + 1)
@@ -340,6 +340,152 @@ def test_lineas_porcentaje_mo():
         wb.close()
 
 
+def test_sobrecosto_unico_y_financiamiento():
+    print("\n14. B-28: APU incluye Financiamiento y Presupuesto NO duplica sobrecosto")
+    with tempfile.TemporaryDirectory() as tmp:
+        ruta, _, _ = construir_de_prueba(tmp)
+        wb = openpyxl.load_workbook(ruta)
+
+        # 1) Hoja APU incluye Indirectos + Financiamiento + Utilidad
+        ws_apu = wb["CIM-02"]
+        filas_etq = {}
+        for r in range(1, ws_apu.max_row + 1):
+            v = ws_apu.cell(row=r, column=3).value
+            if isinstance(v, str):
+                filas_etq[v.strip()] = r
+        check("COSTO DIRECTO (CD)" in filas_etq, f"APU tiene CD: {list(filas_etq)}")
+        check("Indirectos (% CD)" in filas_etq, "APU tiene Indirectos")
+        check("Financiamiento (% CD+CI)" in filas_etq, "APU tiene Financiamiento (B-28)")
+        check("Utilidad (% CD+CI+Fin)" in filas_etq, "APU tiene Utilidad sobre CD+CI+Fin")
+        check("PU DE VENTA" in filas_etq, "APU tiene PU DE VENTA")
+        if "Financiamiento (% CD+CI)" in filas_etq:
+            r_fin = filas_etq["Financiamiento (% CD+CI)"]
+            check(ws_apu.cell(row=r_fin, column=5).value == "=Variables!B14",
+                  f"Financiamiento referencia Variables!B14: {ws_apu.cell(row=r_fin, column=5).value}")
+
+        # 2) Presupuesto solo suma SUBTOTAL (SIN IVA) -> IVA -> GRAN TOTAL
+        ws_pres = wb["Presupuesto"]
+        etqs_pres = [str(ws_pres.cell(row=r, column=1).value or "").strip()
+                     for r in range(1, ws_pres.max_row + 1)]
+        check("SUBTOTAL (SIN IVA)" in etqs_pres, "Presupuesto tiene SUBTOTAL (SIN IVA)")
+        check("Indirectos (% del CD)" not in etqs_pres,
+              "Presupuesto NO vuelve a cobrar Indirectos")
+        check("Utilidad (% del CD + CI)" not in etqs_pres,
+              "Presupuesto NO vuelve a cobrar Utilidad")
+
+        # 3) Portada usa datos reales del proyecto (B-30)
+        ws_port = wb["Portada"]
+        check(ws_port["B13"].value == "Cliente de prueba",
+              f"Portada lee cliente real: {ws_port['B13'].value!r}")
+        check(ws_port["B15"].value == "PRUEBA AUTOMATICA",
+              f"Portada lee proyecto real: {ws_port['B15'].value!r}")
+        check("25 de noviembre de 2026" in str(ws_port["A7"].value or ""),
+              f"Portada usa fecha real formateada: {ws_port['A7'].value!r}")
+        wb.close()
+
+
+def test_ids_duplicados_no_colisionan():
+    print("\n16. B-32: dos filas con mismo id_entrada crean hojas APU separadas sin sobreescribir")
+    import copy
+    from tests.fixtures import APU_CAT002, APUFake, PROYECTO
+    from src.constructor import construir_presupuesto
+
+    apu2 = copy.deepcopy(APU_CAT002)
+    apu2["clave"] = "CAT-001"
+    apu2["descripcion"] = "Segundo concepto con mismo ID"
+    resultados = [
+        {"id_entrada": "DUP-01", "partida": "P1", "concepto_entrada": "Primero",
+         "unidad_entrada": "M2", "cantidad": 10, "clave_sugerida": "CAT-002",
+         "descripcion_sugerida": "Primero", "unidad_sugerida": "M2",
+         "score": 100.0, "metodo": "exacto", "estado": "confirmado",
+         "pu_sugerido": 350.0, "candidatos": [], "aviso": ""},
+        {"id_entrada": "DUP-01", "partida": "P1", "concepto_entrada": "Segundo",
+         "unidad_entrada": "M2", "cantidad": 20, "clave_sugerida": "CAT-001",
+         "descripcion_sugerida": "Segundo", "unidad_sugerida": "M2",
+         "score": 100.0, "metodo": "exacto", "estado": "confirmado",
+         "pu_sugerido": 500.0, "candidatos": [], "aviso": ""},
+    ]
+    plantilla = Path(__file__).resolve().parents[1] / "plantillas" / "machote.xlsx"
+    with tempfile.TemporaryDirectory() as tmp:
+        ruta = construir_presupuesto(
+            ruta_plantilla=str(plantilla),
+            proyecto=PROYECTO,
+            resultados_matcheo=resultados,
+            carpeta_salida=tmp,
+            apu_provider=APUFake({"CAT-002": APU_CAT002, "CAT-001": apu2}),
+            incluir_revision=False,
+            validar=False,
+            recalcular=False,
+        )
+        wb = openpyxl.load_workbook(ruta)
+        check("DUP-01" in wb.sheetnames and "DUP-01_2" in wb.sheetnames,
+              f"ambas hojas APU existen: {wb.sheetnames}")
+        ws = wb["Presupuesto"]
+        refs = [ws.cell(row=r, column=6).value for r in range(7, ws.max_row + 1)
+                if ws.cell(row=r, column=1).value == "DUP-01"]
+        check(len(refs) == 2 and refs[0] != refs[1],
+              f"cada fila apunta a su propia hoja APU: {refs}")
+        wb.close()
+
+
+def test_pdf_excluye_revision_y_explosion():
+    print("\n15. B-29: _hojas_a_imprimir excluye Revision y Explosion del PDF cliente")
+    from src.pdf_export import _hojas_a_imprimir
+    hojas = ["Portada", "Presupuesto", "Variables", "Insumos", "Cuadrillas",
+             "Revision", "Explosion", "CIM-01", "CIM-02"]
+    salida = _hojas_a_imprimir(hojas)
+    check(salida == ["Portada", "Presupuesto", "CIM-01", "CIM-02"],
+          f"solo Portada + Presupuesto + APUs: {salida}")
+
+
+def test_sanitizacion_formulas_excel():
+    print("\n17. B-38: textos libres que empiezan con =, +, -, @ se neutralizan como texto")
+    from src.estilos import sanitizar_texto_excel
+    from tests.fixtures import APUFake, PROYECTO
+    from src.constructor import construir_presupuesto
+
+    check(sanitizar_texto_excel("=HYPERLINK(\"http://x\",\"y\")").startswith("'="),
+          "neutraliza '=HYPERLINK...'")
+    check(sanitizar_texto_excel("+1+1").startswith("'+"), "neutraliza '+...'")
+    check(sanitizar_texto_excel("@SUM(A1)").startswith("'@"), "neutraliza '@...'")
+    check(sanitizar_texto_excel("-") == "-", "conserva marcador '-' solitario")
+    check(sanitizar_texto_excel("Muro de block") == "Muro de block",
+          "no altera texto normal")
+
+    resultados = [{
+        "id_entrada": "SEC-01", "partida": "P1",
+        "concepto_entrada": "=1+1", "unidad_entrada": "PZA", "cantidad": 1,
+        "clave_sugerida": "", "descripcion_sugerida": "", "unidad_sugerida": "",
+        "score": 0, "metodo": "sin_match", "estado": "sin_match",
+        "pu_sugerido": 0, "candidatos": [], "aviso": "",
+        "clave_ia": None, "confianza_ia": 0.2, "motivo_ia": "=CMD|' /C calc'!A0",
+    }]
+    plantilla = Path(__file__).resolve().parents[1] / "plantillas" / "machote.xlsx"
+    with tempfile.TemporaryDirectory() as tmp:
+        ruta = construir_presupuesto(
+            ruta_plantilla=str(plantilla),
+            proyecto=PROYECTO,
+            resultados_matcheo=resultados,
+            carpeta_salida=tmp,
+            apu_provider=APUFake({}),
+            incluir_revision=True,
+            validar=False,
+            recalcular=False,
+        )
+        wb = openpyxl.load_workbook(ruta)
+        ws_p = wb["Presupuesto"]
+        desc_p = next(
+            ws_p.cell(row=r, column=3).value
+            for r in range(7, ws_p.max_row + 1)
+            if ws_p.cell(row=r, column=1).value == "SEC-01"
+        )
+        check(str(desc_p).startswith("'="), f"Presupuesto neutraliza fórmula en texto: {desc_p!r}")
+        ws_r = wb["Revision"]
+        motivo_r = ws_r.cell(row=5, column=18).value
+        check(str(motivo_r).startswith("'="), f"Revision neutraliza motivo_ia: {motivo_r!r}")
+        wb.close()
+
+
 def main():
     print("=== PRUEBAS DE CONSTRUCTOR ===")
     test_portada_sin_duplicados()
@@ -355,6 +501,10 @@ def main():
     test_revision_muestra_trazabilidad_del_precio()
     test_hoja_apu_muestra_pu_oficial()
     test_lineas_porcentaje_mo()
+    test_sobrecosto_unico_y_financiamiento()
+    test_pdf_excluye_revision_y_explosion()
+    test_ids_duplicados_no_colisionan()
+    test_sanitizacion_formulas_excel()
 
     print("\n" + "=" * 50)
     if FALLOS:

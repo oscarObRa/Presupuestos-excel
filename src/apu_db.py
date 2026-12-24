@@ -62,6 +62,7 @@ con `PONTEM_COSTOS_SIN_MATRICES=1`.
 
 from __future__ import annotations
 
+from contextlib import closing
 import os
 import sqlite3
 from pathlib import Path
@@ -133,10 +134,11 @@ def _descubrir_db(repo: Optional[str | Path] = None) -> Optional[Path]:
         from src.costeo_client import descubrir_repo_costeo
         r2 = descubrir_repo_costeo()
         if r2:
+            # Modelo vivo (B-25/B-36): BD viva antes que snapshot legacy
+            candidatos.append(Path(r2) / "costos_canonico.db")
             snap = _version_snapshot(Path(r2))
             if snap:
                 candidatos.append(snap)
-            candidatos.append(Path(r2) / "costos_canonico.db")
     except Exception:
         pass
     candidatos.append(Path(r"C:/Pontem_dev/costeo/costos_canonico.db"))
@@ -159,15 +161,18 @@ class CanonicoProvider:
         self._conceptos_cache: Optional[dict[str, dict]] = None
         self._lineas_cache: Optional[dict[int, list[dict]]] = None
 
-    # -- conexión ------------------------------------------------------
+    # -- conexión (por consulta: thread-safe en Streamlit y sin locks: B-36) --
+    def _abrir(self) -> sqlite3.Connection:
+        if not self.db_path:
+            raise RuntimeError("No se encontro la BD canonica de costos")
+        uri = self.db_path.as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        conn.row_factory = sqlite3.Row
+        return conn
+
     def _c(self) -> sqlite3.Connection:
-        if self._conn is None:
-            if not self.db_path:
-                raise RuntimeError("No se encontro la BD canonica de costos")
-            uri = self.db_path.as_uri() + "?mode=ro"
-            self._conn = sqlite3.connect(uri, uri=True)
-            self._conn.row_factory = sqlite3.Row
-        return self._conn
+        """Compatibilidad: devuelve una conexión read-only fresca."""
+        return self._abrir()
 
     @property
     def disponible(self) -> bool:
@@ -187,16 +192,17 @@ class CanonicoProvider:
         cache: dict[str, dict] = {}
         if self.disponible:
             try:
-                rows = self._c().execute(
-                    """
-                    SELECT clave, descripcion, unidad, paquete,
-                           precio_unitario, precio_unitario_apu,
-                           precio_unitario_publicado, precio_unitario_manual,
-                           origen_precio, diferencia_publicado_apu,
-                           apu_id, costo_directo, subtotal_1, subtotal_2, utilidad
-                    FROM v_concepto_pu
-                    """
-                ).fetchall()
+                with closing(self._abrir()) as conn:
+                    rows = conn.execute(
+                        """
+                        SELECT clave, descripcion, unidad, paquete,
+                               precio_unitario, precio_unitario_apu,
+                               precio_unitario_publicado, precio_unitario_manual,
+                               origen_precio, diferencia_publicado_apu,
+                               apu_id, costo_directo, subtotal_1, subtotal_2, utilidad
+                        FROM v_concepto_pu
+                        """
+                    ).fetchall()
                 for row in rows:
                     d = dict(row)
                     clave = d.get("clave")
@@ -213,18 +219,19 @@ class CanonicoProvider:
         cache: dict[int, list[dict]] = {}
         if self.disponible:
             try:
-                rows = self._c().execute(
-                    """
-                    SELECT apu_id, orden, insumo_clave, descripcion, tipo,
-                           unidad, modo_cantidad, cantidad, rendimiento,
-                           cantidad_calculada, factor_desperdicio,
-                           costo_unitario, importe, origen_costo,
-                           precio_unitario_override, motivo_override
-                    FROM v_apu_linea_costo
-                    WHERE apu_es_vigente = 1
-                    ORDER BY apu_id, orden
-                    """
-                ).fetchall()
+                with closing(self._abrir()) as conn:
+                    rows = conn.execute(
+                        """
+                        SELECT apu_id, orden, insumo_clave, descripcion, tipo,
+                               unidad, modo_cantidad, cantidad, rendimiento,
+                               cantidad_calculada, factor_desperdicio,
+                               costo_unitario, importe, origen_costo,
+                               precio_unitario_override, motivo_override
+                        FROM v_apu_linea_costo
+                        WHERE apu_es_vigente = 1
+                        ORDER BY apu_id, orden
+                        """
+                    ).fetchall()
                 for row in rows:
                     d = dict(row)
                     try:
@@ -314,15 +321,16 @@ class CanonicoProvider:
             return {"db": None, "disponible": False}
         info = {"db": str(self.db_path), "disponible": True}
         try:
-            row = self._c().execute(
-                "SELECT COUNT(*) FROM v_concepto_publicado").fetchone()
-            info["conceptos"] = row[0]
-            row = self._c().execute(
-                "SELECT COUNT(*) FROM v_apu_resumen").fetchone()
-            info["apus"] = row[0]
-            row = self._c().execute(
-                "SELECT COUNT(*) FROM v_apu_linea_costo").fetchone()
-            info["lineas"] = row[0]
+            with closing(self._abrir()) as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM v_concepto_publicado").fetchone()
+                info["conceptos"] = row[0]
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM v_apu_resumen").fetchone()
+                info["apus"] = row[0]
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM v_apu_linea_costo").fetchone()
+                info["lineas"] = row[0]
         except Exception:
             pass
         return info
@@ -371,8 +379,9 @@ class ProveedorAPU:
         if not self.canonico.disponible:
             return 0
         try:
-            return self.canonico._c().execute(
-                "SELECT COUNT(*) FROM v_apu_resumen").fetchone()[0]
+            with closing(self.canonico._abrir()) as conn:
+                return conn.execute(
+                    "SELECT COUNT(*) FROM v_apu_resumen").fetchone()[0]
         except Exception:
             return 0
 

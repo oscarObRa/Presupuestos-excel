@@ -40,12 +40,9 @@ HOJAS_FIJAS = {
     "cuadrillas", "variables", "insumos", "notas", "categorias", "revision",
 }
 
-# Etiquetas del pie de totales de la hoja Presupuesto -> clave lógica
+# Etiquetas del pie de totales de la hoja Presupuesto -> clave lógica (B-28)
 PIE_PRESUPUESTO = {
-    "SUBTOTAL GENERAL (Costo Directo)": "cd",
-    "Indirectos (% del CD)": "ind",
-    "Utilidad (% del CD + CI)": "util",
-    "TOTAL SIN IVA": "sin_iva",
+    "SUBTOTAL (SIN IVA)": "sin_iva",
     "IVA": "iva",
     "GRAN TOTAL (IVA INCLUIDO)": "gran",
 }
@@ -170,12 +167,20 @@ def _recalcular_excel(ruta: Path) -> Optional[dict]:
         import win32com.client as win32
     except Exception:
         return None
+    try:
+        import pythoncom
+    except Exception:
+        pythoncom = None
 
     tmp = Path(tempfile.mkdtemp(prefix="pontem_val_"))
     copia = tmp / ruta.name
     excel = None
     wb = None
+    com_iniciado = False
     try:
+        if pythoncom is not None:
+            pythoncom.CoInitialize()
+            com_iniciado = True
         shutil.copy2(ruta, copia)
         excel = win32.DispatchEx("Excel.Application")
         excel.Visible = False
@@ -216,6 +221,11 @@ def _recalcular_excel(ruta: Path) -> Optional[dict]:
                 excel.Quit()
         except Exception:
             pass
+        if com_iniciado and pythoncom is not None:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -476,22 +486,22 @@ def _pie_presupuesto(ws) -> dict:
 
 
 def _check_totales_estructura(wb) -> list[str]:
-    """Check 7 (estructura): la cadena de totales apunta a las filas correctas."""
+    """Check 7 (estructura): la cadena de totales apunta a las filas correctas (B-28).
+
+    Los PUs ya integran CD + Indirectos + Financiamiento + Utilidad; el
+    Presupuesto suma importes (SUBTOTAL SIN IVA), aplica IVA y suma GRAN TOTAL.
+    """
     if "Presupuesto" not in wb.sheetnames:
         return []
     ws = wb["Presupuesto"]
     pie = _pie_presupuesto(ws)
-    faltan = [k for k in ("cd", "ind", "util", "sin_iva", "iva", "gran") if k not in pie]
+    faltan = [k for k in ("sin_iva", "iva", "gran") if k not in pie]
     if faltan:
         return [f"Presupuesto: faltan filas del pie de totales ({', '.join(faltan)})"]
 
     errores = []
-    cd, ind, util, sin_iva, iva, gran = (pie["cd"], pie["ind"], pie["util"],
-                                          pie["sin_iva"], pie["iva"], pie["gran"])
+    sin_iva, iva, gran = pie["sin_iva"], pie["iva"], pie["gran"]
     esperado = {
-        (ind, 7): f"=G{cd}*F{ind}",
-        (util, 7): f"=(G{cd}+G{ind})*F{util}",
-        (sin_iva, 7): f"=G{cd}+G{ind}+G{util}",
         (iva, 7): f"=G{sin_iva}*F{iva}",
         (gran, 7): f"=G{sin_iva}+G{iva}",
     }
@@ -502,16 +512,13 @@ def _check_totales_estructura(wb) -> list[str]:
                 f"Presupuesto!{ws.cell(row=fila, column=col).coordinate}: se esperaba "
                 f"'{formula_esperada}' y hay '{real}'"
             )
-    # Porcentajes de indirectos/utilidad/IVA tomados de Variables
-    for fila, esperado_f in ((ind, "=Variables!B12+Variables!B13"),
-                             (util, "=Variables!B15"),
-                             (iva, "=Variables!B18")):
-        real = ws.cell(row=fila, column=6).value
-        if real != esperado_f:
-            errores.append(
-                f"Presupuesto!{ws.cell(row=fila, column=6).coordinate}: se esperaba "
-                f"'{esperado_f}' y hay '{real}'"
-            )
+    # El porcentaje de IVA sale de Variables!B18
+    real_iva = ws.cell(row=iva, column=6).value
+    if real_iva != "=Variables!B18":
+        errores.append(
+            f"Presupuesto!{ws.cell(row=iva, column=6).coordinate}: se esperaba "
+            f"'=Variables!B18' y hay '{real_iva}'"
+        )
     return errores
 
 
@@ -605,7 +612,7 @@ def _check_totales_valores(wb, valores: Optional[dict]) -> tuple[list[str], list
     errores = []
     ws = wb["Presupuesto"]
     pie = _pie_presupuesto(ws)
-    faltan = [k for k in ("cd", "ind", "util", "sin_iva", "iva", "gran") if k not in pie]
+    faltan = [k for k in ("sin_iva", "iva", "gran") if k not in pie]
     if faltan:
         return [], [f"No se verificaron totales (faltan filas: {', '.join(faltan)})"]
 
@@ -615,27 +622,23 @@ def _check_totales_valores(wb, valores: Optional[dict]) -> tuple[list[str], list
         val = v.get(f"{col}{fila}")
         return float(val) if isinstance(val, (int, float)) else None
 
-    cd, ind, util, sin_iva, iva, gran = (pie["cd"], pie["ind"], pie["util"],
-                                          pie["sin_iva"], pie["iva"], pie["gran"])
-    vals = {k: _num(f) for k, f in (("cd", cd), ("ind", ind), ("util", util),
-                                    ("sin_iva", sin_iva), ("iva", iva), ("gran", gran))}
+    sin_iva, iva, gran = pie["sin_iva"], pie["iva"], pie["gran"]
+    vals = {k: _num(f) for k, f in (("sin_iva", sin_iva), ("iva", iva), ("gran", gran))}
     faltantes = [k for k, val in vals.items() if val is None]
     if faltantes:
         return [], [f"No se verificaron totales (sin valor recalculado: {', '.join(faltantes)})"]
 
-    # Suma de importes de conceptos = costo directo
+    # Suma de importes de conceptos = subtotal sin IVA (PUs integrados)
     suma_conceptos = 0.0
     for r in _filas_concepto_presupuesto(ws):
         imp = _num(r)
         if imp is not None:
             suma_conceptos += imp
-    if abs(suma_conceptos - vals["cd"]) > 0.01:
+    if abs(suma_conceptos - vals["sin_iva"]) > 0.01:
         errores.append(
-            f"El costo directo (${vals['cd']:,.2f}) no cuadra con la suma de los "
+            f"El subtotal sin IVA (${vals['sin_iva']:,.2f}) no cuadra con la suma de los "
             f"importes de los conceptos (${suma_conceptos:,.2f})"
         )
-    if abs((vals["cd"] + vals["ind"] + vals["util"]) - vals["sin_iva"]) > 0.01:
-        errores.append("Total sin IVA no cuadra con CD + Indirectos + Utilidad")
     if abs((vals["sin_iva"] + vals["iva"]) - vals["gran"]) > 0.01:
         errores.append("Gran total no cuadra con Total sin IVA + IVA")
 
@@ -655,7 +658,7 @@ def _check_totales_valores(wb, valores: Optional[dict]) -> tuple[list[str], list
                     f"El Total de la Portada (${float(v_total):,.2f}) no coincide con "
                     f"el Gran Total del Presupuesto (${vals['gran']:,.2f})"
                 )
-        # La tabla de conceptos de la Portada debe sumar el costo directo
+        # La tabla de conceptos de la Portada debe sumar el subtotal sin IVA
         suma_portada = 0.0
         filas_concepto = 0
         for r in range(1, ws_p.max_row + 1):
@@ -669,10 +672,10 @@ def _check_totales_valores(wb, valores: Optional[dict]) -> tuple[list[str], list
             if isinstance(valor, (int, float)):
                 suma_portada += float(valor)
                 filas_concepto += 1
-        if filas_concepto and abs(suma_portada - vals["cd"]) > 0.01:
+        if filas_concepto and abs(suma_portada - vals["sin_iva"]) > 0.01:
             errores.append(
-                f"La tabla de la Portada suma ${suma_portada:,.2f} y el Costo Directo "
-                f"del Presupuesto es ${vals['cd']:,.2f}"
+                f"La tabla de la Portada suma ${suma_portada:,.2f} y el Subtotal sin IVA "
+                f"del Presupuesto es ${vals['sin_iva']:,.2f}"
             )
     # Ninguna cuadrilla puede quedar en $0: el IFERROR del VLOOKUP lo oculta y
     # el presupuesto queda subvaluado sin que se note.

@@ -35,6 +35,13 @@ class BaseVisualDNA:
     FOOTER_PATH: str = "assets/Pie de pagina.png"
     LOGO_ANCHO: int = 120
     FOOTER_ALTO: int = 78
+
+    # Metadatos corporativos (sobrescritos por cada ADN)
+    NOMBRE_EMPRESA: str = ""
+    RFC: str = ""
+    DOMICILIO: Optional[List[str]] = None
+    FIRMANTE: str = ""
+    CARGO_FIRMANTE: str = ""
     
     # Margenes
     MARGEN_IZQ: float = 0.5
