@@ -48,6 +48,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
+try:
+    from src.normalizacion import canonicalizar_texto
+except Exception:  # pragma: no cover - import defensivo si se usa como script suelto
+    def canonicalizar_texto(texto):  # type: ignore
+        return texto
+
 
 # ---------------------------------------------------------------------------
 # Normalización local (para el fallback Nivel 1)
@@ -56,7 +62,7 @@ from typing import Optional
 def _norm(s) -> str:
     if s is None:
         return ""
-    s = str(s)
+    s = canonicalizar_texto(str(s))
     s = unicodedata.normalize("NFKD", s)
     s = "".join(c for c in s if not unicodedata.combining(c))
     return " ".join(s.lower().split())

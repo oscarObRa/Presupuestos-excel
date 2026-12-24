@@ -32,6 +32,7 @@ from src.especificacion import (
     extraer_dimensiones,
     limpiar_dimensiones,
 )
+from src.normalizacion import canonicalizar_texto, expandir_consulta_determinista
 
 
 # =============================================================================
@@ -39,8 +40,8 @@ from src.especificacion import (
 # =============================================================================
 
 def normalizar(texto: str) -> str:
-    """Normaliza texto: sin acentos, minúsculas, sin puntuación, espacios simples."""
-    texto = str(texto or "").strip()
+    """Normaliza texto: equivalencias, sin acentos, minúsculas, sin puntuación."""
+    texto = canonicalizar_texto(str(texto or "").strip())
     texto = unicodedata.normalize("NFKD", texto)
     texto = texto.encode("ascii", "ignore").decode("ascii").lower()
     texto = re.sub(r"[^a-z0-9 ]", " ", texto)
@@ -479,24 +480,34 @@ class Matcher:
         q_tokens = set(tokens(limpiar_dimensiones(texto)))
         if not q_tokens:
             return []
-        q_str = " ".join(sorted(q_tokens))
         desc_norm = normalizar(limpiar_dimensiones(texto))
         dims_texto = extraer_dimensiones(texto)
         q_uni = normalizar_unidad(unidad)
 
+        # Consultas: variantes deterministas (canonicaliza block/bloque,
+        # cms/cm, f'c/fc y quita medidas sueltas para no perder conceptos
+        # descritos con dimensiones compuestas).
+        consultas = expandir_consulta_determinista(texto)
+
         # 1) Fuzzy sobre TODOS los conceptos (sin corte por unidad ni umbral)
         idxs = set()
-        for _, _, idx in process.extract(q_str, self._tstr,
-                                         scorer=fuzz.token_set_ratio,
-                                         limit=max(n * 4, 40)):
-            idxs.add(idx)
+        for q in consultas:
+            q_tk = set(tokens(limpiar_dimensiones(q)))
+            if not q_tk:
+                continue
+            q_query = " ".join(sorted(q_tk))
+            for _, _, idx in process.extract(q_query, self._tstr,
+                                             scorer=fuzz.token_set_ratio,
+                                             limit=max(n * 4, 40)):
+                idxs.add(idx)
         # 2) Búsqueda oficial del contrato (si el cliente la expone)
-        try:
-            for o in self.cliente.buscar(texto, limite=max(n * 2, 10)):
-                for idx in self._clave_a_idx.get(str(o.get("clave")), ()):
-                    idxs.add(idx)
-        except Exception:
-            pass
+        for q in consultas:
+            try:
+                for o in self.cliente.buscar(q, limite=max(n * 2, 10)):
+                    for idx in self._clave_a_idx.get(str(o.get("clave")), ()):
+                        idxs.add(idx)
+            except Exception:
+                pass
 
         evaluados = []
         for idx in idxs:
@@ -518,10 +529,11 @@ class Matcher:
                 comb = min(100, comb + 10)
             evaluados.append((comb, self._unidad[idx] == q_uni, idx, ver))
         evaluados.sort(key=lambda x: (x[1], x[0]), reverse=True)
-        return [self._candidato_dict(idx, comb, ver)
+        return [self._candidato_dict(idx, comb, ver, q_uni)
                 for comb, _, idx, ver in evaluados[:n]]
 
-    def _candidato_dict(self, idx: int, score: float, dimensiones: str = "") -> dict:
+    def _candidato_dict(self, idx: int, score: float, dimensiones: str = "",
+                        unidad_entrada: str = "") -> dict:
         """Dict de candidato en el mismo formato que los de _emparejar_uno."""
         c = self._conceptos[idx]
         return {
@@ -531,6 +543,8 @@ class Matcher:
             "precio_unitario": c.get("precio_unitario", 0),
             "score": round(score, 1),
             "dimensiones": dimensiones,
+            "misma_unidad": (self._unidad[idx] == normalizar_unidad(unidad_entrada)
+                             if unidad_entrada else False),
         }
 
     def _concepto_exacto(self, desc_norm: str, unidad_norm: str) -> Optional[dict]:

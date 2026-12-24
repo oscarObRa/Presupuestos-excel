@@ -21,6 +21,7 @@ SUITES = [
     "test_local_data.py",
     "test_retorno_costeo.py",
     "test_costeo_client.py",
+    "test_llm.py",
 ]
 
 

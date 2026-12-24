@@ -23,6 +23,8 @@ llm:
   lote: 8                            # conceptos por llamada
   max_items: 200                     # tope de conceptos a resolver por IA
   max_candidatos: 8                  # candidatos por concepto que se envían al modelo
+  expansion: true                    # fase 1: la IA propone consultas de búsqueda antes de elegir
+  max_consultas: 6                   # consultas de búsqueda (IA + deterministas) por concepto
   auto_aplicar: true                 # aplicar la clave elegida por la IA al presupuesto
 
 # --- FASAR ---

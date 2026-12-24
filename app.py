@@ -573,10 +573,18 @@ if ia_stats:
         c_ia5.metric("Quedan", ia_stats.get("quedan", 0))
         st.caption(
             "La IA solo recibe conceptos **dudosos** o **sin coincidencia**. "
+            "Primero genera consultas de búsqueda (expansión) y luego elige "
+            "solo entre los candidatos recuperados de la BD. "
             f"Tope por corrida: **{ia_stats.get('tope', 200)}**. "
             "«Propuesto» (sugerencia con confianza baja) no es lo mismo que "
             "«aplicado»; lo no aplicado sigue en Pendientes."
         )
+        if ia_stats.get("consultas"):
+            st.caption(
+                f"Consultas de búsqueda ejecutadas: **{ia_stats.get('consultas', 0)}** · "
+                f"conceptos con expansión IA: **{ia_stats.get('expandidos', 0)}** · "
+                f"conceptos con candidatos extra: **{ia_stats.get('candidatos_extra', 0)}**"
+            )
         if ia_stats.get("tope_alcanzado"):
             st.warning(
                 f"Se alcanzó el tope de {ia_stats.get('tope')} por corrida: "
@@ -962,6 +970,17 @@ with tab_rev:
                 st.caption(
                     f"🤖 IA ({_etq_ia}): clave `{res_sel.get('clave_ia')}` · "
                     f"confianza {_conf_ia:.2f} · {res_sel.get('motivo_ia', '')}")
+                _alts_ia = res_sel.get("alternativas_ia") or []
+                if _alts_ia:
+                    st.caption(
+                        "Alternativas IA: " + "; ".join(
+                            f"`{a.get('clave', '')}`"
+                            + (f" — {a.get('motivo')}" if a.get("motivo") else "")
+                            for a in _alts_ia if isinstance(a, dict)))
+                _ajs_ia = res_sel.get("ajustes_ia") or []
+                if _ajs_ia:
+                    st.caption("Ajustes sugeridos por IA: " + " · ".join(
+                        str(a) for a in _ajs_ia))
             if res_sel.get("aviso"):
                 st.warning(res_sel["aviso"])
 

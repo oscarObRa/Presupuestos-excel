@@ -524,22 +524,14 @@ class Constructor:
             del self.wb["Revision"]
         ws = self.wb.create_sheet("Revision")
 
-        tiene_ia = any(r.get("clave_ia") or r.get("motivo_ia") for r in resultados_matcheo)
+        tiene_ia = any(
+            r.get("clave_ia") or r.get("motivo_ia")
+            or r.get("alternativas_ia") or r.get("ajustes_ia")
+            for r in resultados_matcheo
+        )
         # Trazabilidad del precio: el modelo canonico define la prioridad
         # (publicado > APU > manual). Se muestra el PU oficial, el PU que
         # calcula el APU y la diferencia, para que no quede oculta.
-        n_cols = 15 if tiene_ia else 10
-        n_cols += 5
-
-        merge_y_escribir(ws, f"A1:{col_letra(n_cols)}1", "REVISIÓN DE COMPARACIÓN — Confirmar antes de construir",
-                         font=font_titulo_blanco, fill=fill_azul_oscuro, alignment=align_center)
-        for c in range(1, n_cols + 1):
-            ws.cell(row=1, column=c).fill = fill_azul_oscuro
-
-        merge_y_escribir(ws, f"A2:{col_letra(n_cols)}2",
-                         "Edita 'Estado' (confirmado/dudoso/sin_match) y 'Desglosar APU' (S/N). Luego re-ejecuta. "
-                         "Las columnas de PU muestran el precio oficial del catálogo y el que calcula el APU.",
-                         font=font_italica, alignment=align_left)
 
         # Headers
         headers = ["Id entrada", "Concepto entrada", "Unidad", "Cantidad",
@@ -549,8 +541,22 @@ class Constructor:
         anchos = [12, 45, 8, 10, 14, 45, 8, 10, 12, 14,
                   14, 14, 9, 14, 16]
         if tiene_ia:
-            headers += ["Clave IA", "Confianza IA", "Motivo IA"]
-            anchos += [14, 12, 40]
+            headers += ["Clave IA", "Confianza IA", "Motivo IA",
+                        "Alternativas IA", "Ajustes IA"]
+            anchos += [14, 12, 40, 36, 36]
+        n_cols = len(headers)
+
+        merge_y_escribir(ws, f"A1:{col_letra(n_cols)}1",
+                         "REVISIÓN DE COMPARACIÓN — Confirmar antes de construir",
+                         font=font_titulo_blanco, fill=fill_azul_oscuro, alignment=align_center)
+        for c in range(1, n_cols + 1):
+            ws.cell(row=1, column=c).fill = fill_azul_oscuro
+
+        merge_y_escribir(ws, f"A2:{col_letra(n_cols)}2",
+                         "Edita 'Estado' (confirmado/dudoso/sin_match) y 'Desglosar APU' (S/N). Luego re-ejecuta. "
+                         "Las columnas de PU muestran el precio oficial del catálogo y el que calcula el APU.",
+                         font=font_italica, alignment=align_left)
+
         for i, (h, w) in enumerate(zip(headers, anchos), 1):
             escribir_celda(ws, 4, i, h, font=font_header_blanco, fill=fill_azul_medio,
                            alignment=align_center)
@@ -629,6 +635,20 @@ class Constructor:
                 escribir_celda(ws, r, 17, resultado.get("confianza_ia", ""),
                                font=font_normal, alignment=align_center, number_format="0.00")
                 escribir_celda(ws, r, 18, resultado.get("motivo_ia", ""),
+                               font=font_italica, alignment=align_left)
+                alts_ia = resultado.get("alternativas_ia") or []
+                alts_txt = "; ".join(
+                    f"{a.get('clave', '')}" + (f" ({a.get('motivo')})" if a.get("motivo") else "")
+                    for a in alts_ia if isinstance(a, dict)
+                )
+                escribir_celda(ws, r, 19, alts_txt,
+                               font=font_italica, alignment=align_left)
+                ajustes = resultado.get("ajustes_ia") or []
+                if isinstance(ajustes, (list, tuple)):
+                    ajustes_txt = "; ".join(str(a) for a in ajustes if str(a).strip())
+                else:
+                    ajustes_txt = str(ajustes)
+                escribir_celda(ws, r, 20, ajustes_txt,
                                font=font_italica, alignment=align_left)
 
             aplicar_borde(ws, r, 1, n_cols)
