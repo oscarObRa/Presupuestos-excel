@@ -1,0 +1,984 @@
+"""
+dialogs.py
+==========
+Diálogos modales PySide6 del Presupuestador PONTEM (Fase 4):
+
+- `ApuConceptoDialog` (B-21): abre el APU de un concepto con doble clic o botón,
+  permite editar líneas, ajustar PU local, recordar precio local con vigencia
+  (B-18) y generar borrador de propuesta JSON (B-20).
+- `CatalogoDialog` (B-18): muestra candidatos del concepto, busca en el
+  catálogo en vivo, aplica clave, guarda alias local por especificación (B-27)
+  y permite capturar conceptos locales `LOCAL-xxxx`.
+- `LocalDataDialog` (B-18): administra `datos_locales/` (aliases, conceptos
+  locales y precios vigentes) con borrado directo.
+- `ApuLabDialog` (Fases 1–3): flujo completo contra `PU_LAB` vía
+  `src/apu_headless_client.py` (subproceso + JSON, en `QThread`) y promoción de
+  borradores `aprobado` a `costos_staging.db` vía `sesion_service`. Nunca
+  invoca `promover --confirmar` contra la BD canónica.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import pandas as pd
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QTabWidget,
+    QTableView,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.apu_headless_client import (
+    aprobar as apu_aprobar,
+    crear_insumo_faltante as apu_crear_insumo,
+    editar_componentes as apu_editar_componentes,
+    exportar_excel as apu_exportar_excel,
+    generar as apu_generar,
+    mensaje_error as apu_error,
+    normalizar as apu_normalizar,
+    obtener as apu_obtener,
+    rechazar as apu_rechazar,
+    validar as apu_validar,
+)
+from src.local_data import (
+    cargar_aliases,
+    cargar_conceptos,
+    cargar_precios,
+    guardar_alias,
+    guardar_concepto_local,
+    guardar_precio,
+    indice_aliases,
+    indice_conceptos,
+    indice_precios,
+    quitar_alias,
+    quitar_concepto_local,
+    quitar_precio,
+)
+from src.sesion_service import (
+    ALCANCES_APU,
+    TIPOS_COMP_APU,
+    componentes_desde_df,
+    df_componentes_apu,
+    lineas_desde_tabla_apu,
+    promover_borrador_a_staging,
+)
+from src.staging_client import obtener_estado_staging, ruta_staging_db
+from src.ui_qt.models import ApuTableModel, ComponentesApuModel, DataFrameTableModel
+from src.ui_qt.workers import FuncionWorker
+from src.workbench import calcular_cd_apu, calcular_pu_apu, tabla_desglose
+
+
+# ---------------------------------------------------------------------------
+# 1. Diálogo de APU de un concepto (B-21)
+# ---------------------------------------------------------------------------
+
+class ApuConceptoDialog(QDialog):
+    """Modal para editar el APU y el PU local de un concepto desde Revisión."""
+
+    def __init__(
+        self,
+        *,
+        token: str,
+        resultado: dict,
+        apu_actual: Optional[dict],
+        apu_original: Optional[dict],
+        proyecto: dict,
+        pu_efectivo_actual: float,
+        presupuesto: str = "",
+        on_proponer: Optional[Callable[[], None]] = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.token = token
+        self.resultado = resultado
+        self.apu_actual = apu_actual
+        self.apu_original = apu_original
+        self.proyecto = proyecto
+        self.presupuesto = presupuesto
+        self._on_proponer = on_proponer
+
+        self.lineas_resultado: dict[str, dict] = {}
+        self.usar_pu_resultado: bool = resultado.get("pu_manual") is not None
+        self.pu_resultado: float = float(
+            resultado.get("pu_manual")
+            if resultado.get("pu_manual") is not None
+            else pu_efectivo_actual
+        )
+
+        self.setWindowTitle(
+            f"APU · {resultado.get('id_entrada', token)} ({resultado.get('clave_sugerida') or 'sin clave'})"
+        )
+        self.resize(960, 620)
+        self._construir_ui(pu_efectivo_actual)
+
+    def _construir_ui(self, pu_efectivo_actual: float):
+        lay = QVBoxLayout(self)
+
+        # Encabezado
+        hdr = QLabel(
+            f"<b>{self.resultado.get('id_entrada', self.token)}</b> · "
+            f"{self.resultado.get('concepto_entrada', '')}<br>"
+            f"<span style='color:#555;'>Clave: <b>{self.resultado.get('clave_sugerida') or '—'}</b> · "
+            f"Unidad: <b>{self.resultado.get('unidad_sugerida') or self.resultado.get('unidad_entrada', '')}</b> · "
+            f"Cantidad: <b>{float(self.resultado.get('cantidad') or 0):,.2f}</b> · "
+            f"Estado: <b>{self.resultado.get('estado', '')}</b></span>"
+        )
+        hdr.setWordWrap(True)
+        lay.addWidget(hdr)
+
+        pu_cat = float(self.resultado.get("pu_sugerido") or 0)
+        cant = float(self.resultado.get("cantidad") or 0)
+        self.lbl_metricas = QLabel()
+        self.lbl_metricas.setStyleSheet(
+            "background:#F4F6F9; border:1px solid #D5DCE4; padding:6px; border-radius:4px;"
+        )
+        lay.addWidget(self.lbl_metricas)
+        self._actualizar_metricas(pu_cat, pu_efectivo_actual, cant)
+
+        # Tabla de desglose
+        self.model_apu = ApuTableModel(parent=self)
+        if self.apu_actual and self.apu_actual.get("insumos"):
+            self.model_apu.actualizar(tabla_desglose(self.apu_actual, self.proyecto))
+        self.model_apu.celda_editada.connect(self._recalcular_preview)
+
+        self.tbl = QTableView()
+        self.tbl.setModel(self.model_apu)
+        self.tbl.setAlternatingRowColors(True)
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        lay.addWidget(self.tbl, 1)
+
+        if not (self.apu_actual and self.apu_actual.get("insumos")):
+            lbl_sin = QLabel("Este concepto no cuenta con desglose APU cargado; puedes capturar un PU local.")
+            lbl_sin.setStyleSheet("color:#8A5A00;")
+            lay.addWidget(lbl_sin)
+
+        # Ajuste PU local + recordar precio (B-18)
+        box_pu = QGroupBox("Ajuste de PU local (solo sesión u opcionalmente recordar con vigencia)")
+        lay_pu = QHBoxLayout(box_pu)
+        self.chk_pu = QCheckBox("Usar PU local fijo:")
+        self.chk_pu.setChecked(self.usar_pu_resultado)
+        self.sp_pu = QDoubleSpinBox()
+        self.sp_pu.setRange(0.0, 1e9)
+        self.sp_pu.setDecimals(4)
+        self.sp_pu.setPrefix("$")
+        self.sp_pu.setValue(self.pu_resultado)
+        self.sp_pu.setEnabled(self.usar_pu_resultado)
+        self.chk_pu.toggled.connect(self.sp_pu.setEnabled)
+
+        self.btn_recordar_pu = QPushButton("Recordar PU para esta clave (local)")
+        self.btn_recordar_pu.setEnabled(bool(self.resultado.get("clave_sugerida")))
+        self.btn_recordar_pu.clicked.connect(self._recordar_precio_local)
+
+        lay_pu.addWidget(self.chk_pu)
+        lay_pu.addWidget(self.sp_pu)
+        lay_pu.addStretch()
+        lay_pu.addWidget(self.btn_recordar_pu)
+        lay.addWidget(box_pu)
+
+        # Botonera inferior
+        foot = QHBoxLayout()
+        btn_rest = QPushButton("Restaurar desglose original")
+        btn_rest.setEnabled(bool(self.apu_original and self.apu_original.get("insumos")))
+        btn_rest.clicked.connect(self._restaurar_original)
+        foot.addWidget(btn_rest)
+
+        if self._on_proponer is not None:
+            btn_prop = QPushButton("Proponer este concepto (JSON)")
+            btn_prop.clicked.connect(self._on_proponer)
+            foot.addWidget(btn_prop)
+
+        foot.addStretch()
+        btns = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        btns.button(QDialogButtonBox.Save).setText("Guardar")
+        btns.button(QDialogButtonBox.Cancel).setText("Cerrar")
+        btns.accepted.connect(self._aceptar)
+        btns.rejected.connect(self.reject)
+        foot.addWidget(btns)
+        lay.addLayout(foot)
+
+    def _actualizar_metricas(self, pu_cat: float, pu_ef: float, cant: float):
+        cd_txt = ""
+        if self.apu_actual and self.apu_actual.get("insumos"):
+            cd = calcular_cd_apu(self.apu_actual, self.proyecto)
+            pu_apu = calcular_pu_apu(self.apu_actual, self.proyecto)
+            cd_txt = f" · CD APU: <b>${cd:,.2f}</b> · PU APU: <b>${pu_apu:,.2f}</b>"
+        self.lbl_metricas.setText(
+            f"PU catálogo: <b>${pu_cat:,.2f}</b> · PU efectivo: <b>${pu_ef:,.2f}</b> · "
+            f"Importe: <b>${pu_ef * cant:,.2f}</b>{cd_txt}"
+        )
+
+    def _recalcular_preview(self, *_args):
+        df = self.model_apu.dataframe()
+        if df.empty or "Cantidad" not in df.columns or "Costo unit." not in df.columns:
+            return
+        cd = 0.0
+        for i in range(len(df)):
+            try:
+                imp = float(df.loc[df.index[i], "Cantidad"] or 0) * float(
+                    df.loc[df.index[i], "Costo unit."] or 0
+                )
+            except (TypeError, ValueError):
+                imp = 0.0
+            if "Importe" in df.columns:
+                df.loc[df.index[i], "Importe"] = round(imp, 2)
+            cd += imp
+        ind = cd * (
+            float(self.proyecto.get("indirectos_campo", 0.14) or 0)
+            + float(self.proyecto.get("indirectos_oficina", 0.05) or 0)
+        )
+        fin = (cd + ind) * float(self.proyecto.get("financiamiento", 0.0135) or 0)
+        util = (cd + ind + fin) * float(self.proyecto.get("utilidad", 0.08) or 0)
+        pu_calc = cd + ind + fin + util
+        cant = float(self.resultado.get("cantidad") or 0)
+        pu_cat = float(self.resultado.get("pu_sugerido") or 0)
+        pu_ef = float(self.sp_pu.value()) if self.chk_pu.isChecked() else pu_calc
+        self.lbl_metricas.setText(
+            f"PU catálogo: <b>${pu_cat:,.2f}</b> · CD estimado: <b>${cd:,.2f}</b> · "
+            f"PU venta APU: <b>${pu_calc:,.2f}</b> · Importe: <b>${pu_ef * cant:,.2f}</b>"
+        )
+
+    def _restaurar_original(self):
+        if self.apu_original and self.apu_original.get("insumos"):
+            self.model_apu.actualizar(tabla_desglose(self.apu_original, self.proyecto))
+            self._recalcular_preview()
+
+    def _recordar_precio_local(self):
+        clave = str(self.resultado.get("clave_sugerida") or "").strip()
+        if not clave:
+            return
+        pu = float(self.sp_pu.value())
+        hoy = date.today().isoformat()
+        guardar_precio(
+            clave,
+            pu,
+            desde=hoy,
+            hasta="",
+            motivo="Guardado desde modal APU (PySide6)",
+            presupuesto=self.presupuesto,
+            proyecto=str(self.proyecto.get("nombre") or ""),
+        )
+        QMessageBox.information(
+            self,
+            "Precio local guardado",
+            f"Se guardó ${pu:,.2f} para la clave '{clave}' en datos_locales/precios.json (vigente desde {hoy}).",
+        )
+
+    def _aceptar(self):
+        self.lineas_resultado = lineas_desde_tabla_apu(self.model_apu.dataframe(), self.apu_original)
+        self.usar_pu_resultado = self.chk_pu.isChecked()
+        self.pu_resultado = float(self.sp_pu.value())
+        self.accept()
+
+
+# ---------------------------------------------------------------------------
+# 2. Diálogo de candidatos, búsqueda en catálogo y aprendizaje local (B-18)
+# ---------------------------------------------------------------------------
+
+class CatalogoDialog(QDialog):
+    """Permite elegir candidato, buscar en catálogo, guardar alias o crear LOCAL-xxxx."""
+
+    def __init__(
+        self,
+        *,
+        resultado: dict,
+        cost_client,
+        proyecto: dict,
+        presupuesto: str = "",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.resultado = resultado
+        self.cost_client = cost_client
+        self.proyecto = proyecto
+        self.presupuesto = presupuesto
+
+        self.clave_elegida: Optional[str] = None
+        self.correccion_manual: Optional[dict] = None
+        self.alias_guardado: bool = False
+
+        self.setWindowTitle(f"Candidatos y catálogo · {resultado.get('id_entrada', '')}")
+        self.resize(940, 600)
+        self._construir_ui()
+
+    def _construir_ui(self):
+        lay = QVBoxLayout(self)
+
+        desc_ent = str(self.resultado.get("concepto_entrada") or "")
+        uni_ent = str(self.resultado.get("unidad_entrada") or "")
+        lbl = QLabel(
+            f"<b>Entrada:</b> {desc_ent}<br>"
+            f"<span style='color:#555;'>Unidad: <b>{uni_ent}</b> · "
+            f"Clave actual: <b>{self.resultado.get('clave_sugerida') or '—'}</b> · "
+            f"Aviso: {self.resultado.get('aviso') or 'ninguno'}</span>"
+        )
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        tabs = QTabWidget()
+        lay.addWidget(tabs, 1)
+
+        # --- Tab 1: Candidatos y búsqueda ---
+        w_bus = QWidget()
+        lb = QVBoxLayout(w_bus)
+        bar = QHBoxLayout()
+        self.inp_q = QLineEdit(desc_ent[:80])
+        self.inp_q.returnPressed.connect(self._buscar_catalogo)
+        self.chk_misma_uni = QCheckBox(f"Filtrar unidad ({uni_ent})")
+        self.chk_misma_uni.setChecked(bool(uni_ent))
+        btn_buscar = QPushButton("Buscar en catálogo")
+        btn_buscar.clicked.connect(self._buscar_catalogo)
+        bar.addWidget(self.inp_q, 1)
+        bar.addWidget(self.chk_misma_uni)
+        bar.addWidget(btn_buscar)
+        lb.addLayout(bar)
+
+        self.model_cand = DataFrameTableModel(parent=self)
+        self.tbl_cand = QTableView()
+        self.tbl_cand.setModel(self.model_cand)
+        self.tbl_cand.setSelectionBehavior(QTableView.SelectRows)
+        self.tbl_cand.setSelectionMode(QTableView.SingleSelection)
+        self.tbl_cand.setAlternatingRowColors(True)
+        self.tbl_cand.doubleClicked.connect(lambda _: self._aplicar_seleccionado())
+        lb.addWidget(self.tbl_cand, 1)
+
+        self.chk_alias = QCheckBox("Guardar también como alias local (especificación + unidad, B-18/B-27)")
+        lb.addWidget(self.chk_alias)
+
+        acc = QHBoxLayout()
+        btn_aplicar = QPushButton("Aplicar clave seleccionada")
+        btn_aplicar.clicked.connect(self._aplicar_seleccionado)
+        acc.addWidget(btn_aplicar)
+        acc.addStretch()
+        lb.addLayout(acc)
+        tabs.addTab(w_bus, "Candidatos y búsqueda")
+
+        # --- Tab 2: Capturar concepto local LOCAL-xxxx ---
+        w_loc = QWidget()
+        fl = QFormLayout(w_loc)
+        self.inp_loc_desc = QLineEdit(desc_ent)
+        self.inp_loc_uni = QLineEdit(uni_ent)
+        self.sp_loc_pu = QDoubleSpinBox()
+        self.sp_loc_pu.setRange(0.0, 1e9)
+        self.sp_loc_pu.setDecimals(4)
+        self.sp_loc_pu.setPrefix("$")
+        self.sp_loc_pu.setValue(float(self.resultado.get("pu_manual") or 0.0))
+        btn_crear_loc = QPushButton("Crear / actualizar LOCAL-xxxx y aplicar")
+        btn_crear_loc.clicked.connect(self._crear_local)
+        fl.addRow("Descripción:", self.inp_loc_desc)
+        fl.addRow("Unidad:", self.inp_loc_uni)
+        fl.addRow("PU local:", self.sp_loc_pu)
+        fl.addRow("", btn_crear_loc)
+        tabs.addTab(w_loc, "Concepto local (LOCAL-xxxx)")
+
+        btns = QDialogButtonBox(QDialogButtonBox.Close)
+        btns.rejected.connect(self.reject)
+        lay.addWidget(btns)
+
+        self._cargar_candidatos_iniciales()
+
+    def _cargar_candidatos_iniciales(self):
+        cands = self.resultado.get("candidatos") or []
+        filas = [
+            {
+                "clave": c.get("clave", ""),
+                "descripcion": c.get("descripcion", ""),
+                "unidad": c.get("unidad", ""),
+                "PU": float(c.get("precio_unitario") or 0),
+                "score": float(c.get("score") or 0),
+                "dimensiones": c.get("dimensiones", ""),
+            }
+            for c in cands
+        ]
+        self.model_cand.actualizar(pd.DataFrame(filas))
+
+    def _buscar_catalogo(self):
+        if self.cost_client is None or not hasattr(self.cost_client, "buscar"):
+            return
+        q = self.inp_q.text().strip()
+        if not q:
+            self._cargar_candidatos_iniciales()
+            return
+        uni = str(self.resultado.get("unidad_entrada") or "") if self.chk_misma_uni.isChecked() else None
+        try:
+            encontrados = self.cost_client.buscar(q, limite=30, unidad=uni or None)
+        except TypeError:
+            encontrados = self.cost_client.buscar(q, limite=30)
+        filas = [
+            {
+                "clave": c.get("clave", ""),
+                "descripcion": c.get("descripcion", ""),
+                "unidad": c.get("unidad", ""),
+                "PU": float(c.get("precio_unitario") or 0),
+                "score": float(c.get("score") or 0),
+                "dimensiones": "",
+            }
+            for c in (encontrados or [])
+        ]
+        self.model_cand.actualizar(pd.DataFrame(filas))
+
+    def _aplicar_seleccionado(self):
+        idx = self.tbl_cand.currentIndex()
+        df = self.model_cand.dataframe()
+        if not idx.isValid() or df.empty:
+            return
+        fila = df.iloc[idx.row()]
+        clave = str(fila.get("clave") or "").strip()
+        if not clave:
+            return
+        self.clave_elegida = clave
+        if self.chk_alias.isChecked():
+            guardar_alias(
+                str(self.resultado.get("concepto_entrada") or ""),
+                str(self.resultado.get("unidad_entrada") or ""),
+                clave,
+                descripcion=str(fila.get("descripcion") or ""),
+                presupuesto=self.presupuesto,
+                proyecto=str(self.proyecto.get("nombre") or ""),
+                motivo="Guardado desde buscador (PySide6)",
+            )
+            self.alias_guardado = True
+        self.accept()
+
+    def _crear_local(self):
+        desc = self.inp_loc_desc.text().strip()
+        uni = self.inp_loc_uni.text().strip()
+        pu = float(self.sp_loc_pu.value())
+        if not desc:
+            QMessageBox.warning(self, "Concepto local", "La descripción es obligatoria.")
+            return
+        _, clave = guardar_concepto_local(
+            desc,
+            uni,
+            pu,
+            presupuesto=self.presupuesto,
+            proyecto=str(self.proyecto.get("nombre") or ""),
+        )
+        guardar_alias(
+            str(self.resultado.get("concepto_entrada") or desc),
+            str(self.resultado.get("unidad_entrada") or uni),
+            clave,
+            descripcion=desc,
+            presupuesto=self.presupuesto,
+            proyecto=str(self.proyecto.get("nombre") or ""),
+            motivo="Concepto local creado en PySide6",
+        )
+        self.correccion_manual = {
+            "clave": clave,
+            "descripcion": desc,
+            "unidad": uni,
+            "pu_manual": round(pu, 4),
+            "estado": "manual",
+        }
+        self.alias_guardado = True
+        self.accept()
+
+
+# ---------------------------------------------------------------------------
+# 3. Administrador de datos locales (B-18)
+# ---------------------------------------------------------------------------
+
+class LocalDataDialog(QDialog):
+    """Permite inspeccionar y eliminar registros en `datos_locales/`."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Aprendizaje local (datos_locales/)")
+        self.resize(900, 520)
+        self.hubo_cambios = False
+        self._construir_ui()
+        self._refrescar_todo()
+
+    def _construir_ui(self):
+        lay = QVBoxLayout(self)
+        tabs = QTabWidget()
+        lay.addWidget(tabs, 1)
+
+        # Aliases
+        w_al = QWidget()
+        la = QVBoxLayout(w_al)
+        self.model_al = DataFrameTableModel(parent=self)
+        self.tbl_al = QTableView()
+        self.tbl_al.setModel(self.model_al)
+        self.tbl_al.setSelectionBehavior(QTableView.SelectRows)
+        btn_del_al = QPushButton("Eliminar alias seleccionado")
+        btn_del_al.clicked.connect(self._borrar_alias)
+        la.addWidget(self.tbl_al, 1)
+        la.addWidget(btn_del_al)
+        tabs.addTab(w_al, "Aliases")
+
+        # Conceptos locales
+        w_co = QWidget()
+        lc = QVBoxLayout(w_co)
+        self.model_co = DataFrameTableModel(parent=self)
+        self.tbl_co = QTableView()
+        self.tbl_co.setModel(self.model_co)
+        self.tbl_co.setSelectionBehavior(QTableView.SelectRows)
+        btn_del_co = QPushButton("Eliminar concepto LOCAL seleccionado")
+        btn_del_co.clicked.connect(self._borrar_concepto)
+        lc.addWidget(self.tbl_co, 1)
+        lc.addWidget(btn_del_co)
+        tabs.addTab(w_co, "Conceptos LOCAL")
+
+        # Precios locales
+        w_pr = QWidget()
+        lp = QVBoxLayout(w_pr)
+        self.model_pr = DataFrameTableModel(parent=self)
+        self.tbl_pr = QTableView()
+        self.tbl_pr.setModel(self.model_pr)
+        self.tbl_pr.setSelectionBehavior(QTableView.SelectRows)
+        btn_del_pr = QPushButton("Eliminar precio local seleccionado")
+        btn_del_pr.clicked.connect(self._borrar_precio)
+        lp.addWidget(self.tbl_pr, 1)
+        lp.addWidget(btn_del_pr)
+        tabs.addTab(w_pr, "Precios locales")
+
+        btns = QDialogButtonBox(QDialogButtonBox.Close)
+        btns.rejected.connect(self.accept)
+        lay.addWidget(btns)
+
+    def _refrescar_todo(self):
+        al = list(indice_aliases(cargar_aliases()).values())
+        self.model_al.actualizar(pd.DataFrame(al))
+        co = list(indice_conceptos(cargar_conceptos()).values())
+        self.model_co.actualizar(pd.DataFrame(co))
+        pr = list(indice_precios(cargar_precios()).values())
+        self.model_pr.actualizar(pd.DataFrame(pr))
+
+    def _borrar_alias(self):
+        idx = self.tbl_al.currentIndex()
+        df = self.model_al.dataframe()
+        if not idx.isValid() or df.empty:
+            return
+        fila = df.iloc[idx.row()]
+        _, cambio = quitar_alias(str(fila.get("texto") or ""), str(fila.get("unidad") or ""))
+        if cambio:
+            self.hubo_cambios = True
+            self._refrescar_todo()
+
+    def _borrar_concepto(self):
+        idx = self.tbl_co.currentIndex()
+        df = self.model_co.dataframe()
+        if not idx.isValid() or df.empty:
+            return
+        clave = str(df.iloc[idx.row()].get("clave") or "")
+        _, cambio = quitar_concepto_local(clave)
+        if cambio:
+            self.hubo_cambios = True
+            self._refrescar_todo()
+
+    def _borrar_precio(self):
+        idx = self.tbl_pr.currentIndex()
+        df = self.model_pr.dataframe()
+        if not idx.isValid() or df.empty:
+            return
+        clave = str(df.iloc[idx.row()].get("clave") or "")
+        _, cambio = quitar_precio(clave)
+        if cambio:
+            self.hubo_cambios = True
+            self._refrescar_todo()
+
+
+# ---------------------------------------------------------------------------
+# 4. Diálogo completo de Apu (PU_LAB) + promoción a staging SQL (Fases 1–3)
+# ---------------------------------------------------------------------------
+
+class ApuLabDialog(QDialog):
+    """Orquesta un borrador de Apu vía `apu_headless_client` y staging SQL.
+
+    Invariantes:
+    - Invoca a `PU_LAB` únicamente vía `src/apu_headless_client.py` (nunca importa `PU_LAB`).
+    - Nunca invoca `promover --confirmar` contra la BD canónica.
+    - Promover a staging solo se habilita si `estado == "aprobado"` y
+      `PONTEM_STAGING_DB` (o `staging_db`) está configurado.
+    """
+
+    def __init__(
+        self,
+        *,
+        token: str,
+        resultado: dict,
+        datos_borrador: Optional[dict] = None,
+        staging_db: Optional[str | Path] = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.token = token
+        self.resultado = resultado
+        self.datos_borrador: Optional[dict[str, Any]] = dict(datos_borrador) if datos_borrador else None
+        self.staging_db = staging_db
+        self._workers: list[FuncionWorker] = []
+
+        self.setWindowTitle(f"Completar con Apu (PU_LAB) · {resultado.get('id_entrada', token)}")
+        self.resize(1040, 700)
+        self._construir_ui()
+        self._pintar_borrador()
+
+    def _construir_ui(self):
+        lay = QVBoxLayout(self)
+
+        # Solicitud
+        box_req = QGroupBox("Solicitud a Apu (PU_LAB)")
+        lr = QHBoxLayout(box_req)
+        self.inp_concepto = QLineEdit(str(self.resultado.get("concepto_entrada") or ""))
+        self.inp_unidad = QLineEdit(str(self.resultado.get("unidad_entrada") or "m2"))
+        self.inp_unidad.setMaximumWidth(80)
+        self.cmb_alcance = QComboBox()
+        for k, txt in ALCANCES_APU.items():
+            self.cmb_alcance.addItem(txt, k)
+        self.inp_actor = QLineEdit("USUARIO")
+        self.inp_actor.setMaximumWidth(140)
+        self.btn_generar = QPushButton("Generar borrador")
+        self.btn_generar.clicked.connect(self._accion_generar)
+        self.btn_recargar = QPushButton("Recargar")
+        self.btn_recargar.clicked.connect(self._accion_recargar)
+        lr.addWidget(QLabel("Concepto:"))
+        lr.addWidget(self.inp_concepto, 1)
+        lr.addWidget(QLabel("Unidad:"))
+        lr.addWidget(self.inp_unidad)
+        lr.addWidget(self.cmb_alcance)
+        lr.addWidget(QLabel("Actor:"))
+        lr.addWidget(self.inp_actor)
+        lr.addWidget(self.btn_generar)
+        lr.addWidget(self.btn_recargar)
+        lay.addWidget(box_req)
+
+        # Estado del borrador y staging
+        self.lbl_estado = QLabel("Sin borrador generado aún.")
+        self.lbl_estado.setStyleSheet(
+            "background:#F4F6F9; border:1px solid #D5DCE4; padding:6px; border-radius:4px;"
+        )
+        lay.addWidget(self.lbl_estado)
+
+        # Pestañas internas: Componentes | Alertas y supuestos | Normalizar / Insumo faltante
+        tabs = QTabWidget()
+        lay.addWidget(tabs, 1)
+
+        # Tab Componentes
+        w_comp = QWidget()
+        lc = QVBoxLayout(w_comp)
+        self.model_comp = ComponentesApuModel(parent=self)
+        self.tbl_comp = QTableView()
+        self.tbl_comp.setModel(self.model_comp)
+        self.tbl_comp.setAlternatingRowColors(True)
+        lc.addWidget(self.tbl_comp, 1)
+
+        bc = QHBoxLayout()
+        self.btn_guardar_comp = QPushButton("Guardar componentes")
+        self.btn_guardar_comp.clicked.connect(self._accion_guardar_componentes)
+        self.btn_validar = QPushButton("Validar borrador")
+        self.btn_validar.clicked.connect(self._accion_validar)
+        self.btn_exp_xlsx = QPushButton("Exportar Excel Apu")
+        self.btn_exp_xlsx.clicked.connect(self._accion_exportar_excel)
+        for b in (self.btn_guardar_comp, self.btn_validar, self.btn_exp_xlsx):
+            bc.addWidget(b)
+        bc.addStretch()
+        lc.addLayout(bc)
+        tabs.addTab(w_comp, "Componentes")
+
+        # Tab Alertas y supuestos
+        self.txt_notas = QPlainTextEdit()
+        self.txt_notas.setReadOnly(True)
+        tabs.addTab(self.txt_notas, "Alertas y supuestos")
+
+        # Tab Normalizar / Crear insumo faltante
+        w_herr = QWidget()
+        lh = QVBoxLayout(w_herr)
+        g_norm = QGroupBox("Normalizar insumo contra catálogo de PU_LAB (sin precios)")
+        ln = QHBoxLayout(g_norm)
+        self.inp_norm = QLineEdit()
+        self.inp_norm.setPlaceholderText("Ej. cemento gris portland...")
+        btn_norm = QPushButton("Normalizar")
+        btn_norm.clicked.connect(self._accion_normalizar)
+        ln.addWidget(self.inp_norm, 1)
+        ln.addWidget(btn_norm)
+        lh.addWidget(g_norm)
+
+        self.txt_norm = QPlainTextEdit()
+        self.txt_norm.setReadOnly(True)
+        self.txt_norm.setMaximumHeight(140)
+        lh.addWidget(self.txt_norm)
+
+        g_fal = QGroupBox("Crear insumo faltante en el laboratorio")
+        ff = QFormLayout(g_fal)
+        self.inp_fal_desc = QLineEdit()
+        self.inp_fal_uni = QLineEdit("pza")
+        self.cmb_fal_tipo = QComboBox()
+        self.cmb_fal_tipo.addItems(TIPOS_COMP_APU)
+        self.inp_fal_just = QLineEdit()
+        self.btn_crear_fal = QPushButton("Registrar insumo faltante")
+        self.btn_crear_fal.clicked.connect(self._accion_crear_faltante)
+        ff.addRow("Descripción:", self.inp_fal_desc)
+        ff.addRow("Unidad:", self.inp_fal_uni)
+        ff.addRow("Tipo:", self.cmb_fal_tipo)
+        ff.addRow("Justificación:", self.inp_fal_just)
+        ff.addRow("", self.btn_crear_fal)
+        lh.addWidget(g_fal)
+        tabs.addTab(w_herr, "Normalizar / Insumo faltante")
+
+        # Aprobación y staging SQL (NUNCA promover --confirmar)
+        foot = QHBoxLayout()
+        self.btn_aprobar = QPushButton("Aprobar borrador")
+        self.btn_aprobar.clicked.connect(self._accion_aprobar)
+        self.btn_rechazar = QPushButton("Rechazar borrador")
+        self.btn_rechazar.clicked.connect(self._accion_rechazar)
+        self.btn_staging = QPushButton("Promover borrador aprobado a staging SQL")
+        self.btn_staging.clicked.connect(self._accion_promover_staging)
+        foot.addWidget(self.btn_aprobar)
+        foot.addWidget(self.btn_rechazar)
+        foot.addWidget(self.btn_staging)
+        foot.addStretch()
+
+        self.lbl_busy = QLabel("")
+        foot.addWidget(self.lbl_busy)
+        btns = QDialogButtonBox(QDialogButtonBox.Close)
+        btns.rejected.connect(self.accept)
+        foot.addWidget(btns)
+        lay.addLayout(foot)
+
+    def _codigo_actual(self) -> str:
+        return str((self.datos_borrador or {}).get("borrador_codigo") or "").strip()
+
+    def _pintar_borrador(self):
+        d = self.datos_borrador or {}
+        codigo = self._codigo_actual()
+        estado = str(d.get("estado") or "").strip().lower()
+        clave = str(d.get("clave_concepto") or "—")
+        tiene = bool(codigo)
+
+        stg_db = ruta_staging_db(self.staging_db)
+        est_stg = obtener_estado_staging(codigo, ruta=stg_db) if (codigo and stg_db) else None
+        txt_stg = (
+            f" · Staging: <b>{est_stg['estado_costeo']}</b>"
+            if est_stg
+            else ("" if stg_db else " · <i>Define PONTEM_STAGING_DB para habilitar staging</i>")
+        )
+
+        if tiene:
+            self.lbl_estado.setText(
+                f"Borrador: <b>{codigo}</b> · Clave provisional: <b>{clave}</b> · "
+                f"Estado: <b>{estado or '—'}</b>{txt_stg}"
+            )
+            comps = d.get("componentes") or []
+            self.model_comp.actualizar(df_componentes_apu(comps))
+            notas = []
+            if d.get("alertas"):
+                notas.append("=== ALERTAS ===\n" + "\n".join(f"- {a}" for a in d["alertas"]))
+            if d.get("supuestos"):
+                notas.append("=== SUPUESTOS ===\n" + "\n".join(f"- {s}" for s in d["supuestos"]))
+            self.txt_notas.setPlainText("\n\n".join(notas) or "Sin alertas ni supuestos.")
+        else:
+            self.lbl_estado.setText(
+                f"Sin borrador generado aún.{txt_stg}"
+            )
+            self.model_comp.actualizar(df_componentes_apu([]))
+            self.txt_notas.setPlainText("")
+
+        for b in (
+            self.btn_recargar, self.btn_guardar_comp, self.btn_validar,
+            self.btn_exp_xlsx, self.btn_aprobar, self.btn_rechazar,
+        ):
+            b.setEnabled(tiene)
+        self.btn_staging.setEnabled(tiene and estado == "aprobado" and stg_db is not None)
+
+    def _correr(self, msg: str, fn: Callable[[], Any], on_ok: Callable[[Any], None]):
+        self.lbl_busy.setText(msg)
+        self.setEnabled(False)
+        worker = FuncionWorker(fn, parent=self)
+
+        def _done(res):
+            self.setEnabled(True)
+            self.lbl_busy.setText("")
+            on_ok(res)
+
+        def _err(err_msg: str):
+            self.setEnabled(True)
+            self.lbl_busy.setText("")
+            QMessageBox.critical(self, "Apu (PU_LAB)", err_msg)
+
+        worker.completado.connect(_done)
+        worker.error.connect(_err)
+        worker.finished.connect(lambda: self._liberar(worker))
+        self._workers.append(worker)
+        worker.start()
+
+    def _liberar(self, w):
+        if w in self._workers:
+            self._workers.remove(w)
+        w.deleteLater()
+
+    def _accion_generar(self):
+        concepto = self.inp_concepto.text().strip()
+        unidad = self.inp_unidad.text().strip() or "m2"
+        alcance = self.cmb_alcance.currentData() or "ambiguo"
+        if not concepto:
+            return
+        self._correr(
+            "Generando borrador...",
+            lambda: apu_generar(concepto, unidad, alcance),
+            self._manejar_resp_borrador,
+        )
+
+    def _accion_recargar(self):
+        cod = self._codigo_actual()
+        if not cod:
+            return
+        self._correr("Recargando...", lambda: apu_obtener(cod), self._manejar_resp_borrador)
+
+    def _manejar_resp_borrador(self, resp: dict):
+        if resp.get("ok"):
+            self.datos_borrador = resp.get("data") or {}
+            self._pintar_borrador()
+        else:
+            QMessageBox.warning(self, "Apu", apu_error(resp))
+
+    def _accion_guardar_componentes(self):
+        cod = self._codigo_actual()
+        if not cod:
+            return
+        orig = (self.datos_borrador or {}).get("componentes") or []
+        nuevos = componentes_desde_df(self.model_comp.dataframe(), orig)
+        actor = self.inp_actor.text().strip() or "USUARIO"
+        self._correr(
+            "Guardando componentes...",
+            lambda: apu_editar_componentes(cod, nuevos, actor=actor),
+            self._manejar_resp_borrador,
+        )
+
+    def _accion_validar(self):
+        cod = self._codigo_actual()
+        if not cod:
+            return
+
+        def _ok(resp: dict):
+            if resp.get("ok"):
+                QMessageBox.information(self, "Validación Apu", f"Borrador {cod} válido.")
+            else:
+                QMessageBox.warning(self, "Validación Apu", apu_error(resp))
+
+        self._correr("Validando...", lambda: apu_validar(cod), _ok)
+
+    def _accion_exportar_excel(self):
+        cod = self._codigo_actual()
+        if not cod:
+            return
+        ruta, _ = QFileDialog.getSaveFileName(self, "Guardar Excel de Apu", f"{cod}.xlsx", "Excel (*.xlsx)")
+        if not ruta:
+            return
+
+        def _ok(resp: dict):
+            if resp.get("ok"):
+                QMessageBox.information(self, "Exportar Excel Apu", f"Exportado a:\n{ruta}")
+            else:
+                QMessageBox.warning(self, "Exportar Excel Apu", apu_error(resp))
+
+        self._correr("Exportando...", lambda: apu_exportar_excel(cod, salida=ruta), _ok)
+
+    def _accion_normalizar(self):
+        txt = self.inp_norm.text().strip()
+        if not txt:
+            return
+
+        def _ok(resp: dict):
+            if resp.get("ok"):
+                cands = (resp.get("data") or {}).get("candidatos") or []
+                lineas = [
+                    f"{c.get('clave', '—')} | {c.get('unidad', '')} | {c.get('descripcion', '')}"
+                    for c in cands
+                ]
+                self.txt_norm.setPlainText("\n".join(lineas) or "Sin candidatos.")
+            else:
+                self.txt_norm.setPlainText(apu_error(resp))
+
+        self._correr("Normalizando...", lambda: apu_normalizar(txt), _ok)
+
+    def _accion_crear_faltante(self):
+        desc = self.inp_fal_desc.text().strip()
+        uni = self.inp_fal_uni.text().strip() or "pza"
+        tipo = self.cmb_fal_tipo.currentText()
+        just = self.inp_fal_just.text().strip()
+        actor = self.inp_actor.text().strip() or "USUARIO"
+        if not desc:
+            return
+
+        def _ok(resp: dict):
+            if resp.get("ok"):
+                QMessageBox.information(self, "Insumo faltante", f"Registrado: {resp.get('data')}")
+            else:
+                QMessageBox.warning(self, "Insumo faltante", apu_error(resp))
+
+        self._correr(
+            "Registrando insumo...",
+            lambda: apu_crear_insumo(
+                desc, uni, tipo=tipo, borrador_codigo=self._codigo_actual() or None,
+                justificacion=just or None, actor=actor,
+            ),
+            _ok,
+        )
+
+    def _accion_aprobar(self):
+        cod = self._codigo_actual()
+        if not cod:
+            return
+        actor = self.inp_actor.text().strip() or "USUARIO"
+        self._correr(
+            "Aprobando...",
+            lambda: apu_aprobar(cod, revisado_por=actor, aprobado_por=actor),
+            self._manejar_resp_borrador,
+        )
+
+    def _accion_rechazar(self):
+        cod = self._codigo_actual()
+        if not cod:
+            return
+        actor = self.inp_actor.text().strip() or "USUARIO"
+        self._correr(
+            "Rechazando...",
+            lambda: apu_rechazar(cod, motivo="Rechazado desde PySide6", actor=actor),
+            self._manejar_resp_borrador,
+        )
+
+    def _accion_promover_staging(self):
+        if not self.datos_borrador:
+            return
+        actor = self.inp_actor.text().strip() or "USUARIO"
+
+        def _ok(res: dict):
+            if res.get("ok"):
+                QMessageBox.information(
+                    self,
+                    "Promovido a staging SQL",
+                    f"Borrador {self._codigo_actual()} enviado a staging ({res.get('via')}).\n"
+                    "Costeo validará e importará a costos_canonico.db.",
+                )
+                self._pintar_borrador()
+            else:
+                QMessageBox.warning(self, "Staging SQL", str(res.get("error") or "Error desconocido"))
+
+        self._correr(
+            "Promoviendo a staging...",
+            lambda: promover_borrador_a_staging(
+                self.datos_borrador,
+                aprobado_por=actor,
+                staging_db=self.staging_db,
+            ),
+            _ok,
+        )

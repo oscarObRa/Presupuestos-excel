@@ -8,6 +8,7 @@ Ejecutar:  python tests\\test_ui_qt.py
 """
 
 import ast
+import gc
 import importlib.util
 import os
 import sys
@@ -27,6 +28,18 @@ def check(condicion, mensaje):
         FALLOS.append(mensaje)
 
 
+def _importa_promover_canonico(tree: ast.AST) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("apu_headless_client"):
+            for alias in node.names:
+                if alias.name == "promover":
+                    return True
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "promover":
+                return True
+    return False
+
+
 def test_estructura_y_desacoplamiento():
     print("\n1. Estructura AST y desacoplamiento de Streamlit")
     archivos = [
@@ -34,6 +47,7 @@ def test_estructura_y_desacoplamiento():
         RAIZ / "src" / "ui_qt" / "__init__.py",
         RAIZ / "src" / "ui_qt" / "models.py",
         RAIZ / "src" / "ui_qt" / "workers.py",
+        RAIZ / "src" / "ui_qt" / "dialogs.py",
         RAIZ / "src" / "ui_qt" / "main_window.py",
     ]
     for ruta in archivos:
@@ -48,10 +62,14 @@ def test_estructura_y_desacoplamiento():
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imports.add(node.module.split(".")[0])
         check("streamlit" not in imports, f"{ruta.name} no importa streamlit")
+        check(not _importa_promover_canonico(tree),
+              f"{ruta.name} no importa ni invoca apu_headless_client.promover")
+        check("QSlider" not in src, f"{ruta.name} no expone slider de umbral (B-23)")
 
     mw_src = (RAIZ / "src" / "ui_qt" / "main_window.py").read_text(encoding="utf-8")
     check("sesion_service" in mw_src, "main_window consume sesion_service")
-    check("promover --confirmar" not in mw_src, "main_window no invoca promover --confirmar")
+    dlg_src = (RAIZ / "src" / "ui_qt" / "dialogs.py").read_text(encoding="utf-8")
+    check("promover_borrador_a_staging" in dlg_src, "dialogs usa sesion_service.promover_borrador_a_staging")
 
 
 def test_offscreen_si_pyside6():
@@ -60,13 +78,19 @@ def test_offscreen_si_pyside6():
         print("  [SKIP] PySide6 no instalado en este venv (pip install -r requirements-desktop.txt)")
         return
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QSlider
     from src.ui_qt.main_window import MainWindow
 
     app = QApplication.instance() or QApplication([])
     win = MainWindow()
-    check(win.tabs.count() == 5, f"MainWindow tiene 5 pestañas ({win.tabs.count()})")
+    check(win.tabs.count() == 6, f"MainWindow tiene 6 pestañas ({win.tabs.count()})")
+    check(len(win.findChildren(QSlider)) == 0, "B-23: MainWindow no contiene ningún QSlider")
     win.close()
+    win.deleteLater()
+    app.processEvents()
+    app.quit()
+    del win
+    gc.collect()
 
 
 def main():

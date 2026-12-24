@@ -1,10 +1,12 @@
 """
 models.py
 =========
-Modelos Qt (`QAbstractTableModel`) sobre los DataFrames de `src/workbench.py`.
+Modelos Qt (`QAbstractTableModel`) sobre los DataFrames de `src/workbench.py`
+y `src/sesion_service.py`.
 
-Permiten editar Revisión y APU directamente en `QTableView` con formato
-monetario/numérico y sin congelar la interfaz.
+Permiten editar Revisión, PU masivo de Presupuesto, APU y componentes de
+`PU_LAB` directamente en `QTableView` con formato monetario/numérico, código de
+colores por estado y sin congelar la interfaz.
 """
 
 from __future__ import annotations
@@ -13,10 +15,24 @@ from typing import Optional
 
 import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
+from PySide6.QtGui import QBrush, QColor
 
-_COLS_MONEDA = {"pu_sugerido", "pu_manual", "pu_efectivo", "importe", "P.U.", "PU", "Importe", "Costo unit."}
-_COLS_DEC4 = {"Cantidad"}
-_COLS_DEC2 = {"cantidad", "score"}
+_COLS_MONEDA = {
+    "pu_sugerido", "pu_manual", "pu_efectivo", "importe",
+    "P.U.", "PU", "PU catálogo", "PU local", "PU efectivo",
+    "Importe", "Costo unit.",
+}
+_COLS_DEC4 = {"Cantidad", "cantidad_apu", "rendimiento", "factor_desperdicio"}
+_COLS_DEC2 = {"cantidad", "score", "confianza"}
+_COLS_BOOL = {"es_porcentual", "es_estimado", "requiere_revision"}
+
+_BG_ESTADO = {
+    "sin_match": QColor("#FDECEC"),
+    "dudoso": QColor("#FFF8E1"),
+    "confirmado": QColor("#EEF7EE"),
+    "confirmado_ia": QColor("#E8F5E9"),
+    "manual": QColor("#EAF2FD"),
+}
 
 
 class DataFrameTableModel(QAbstractTableModel):
@@ -29,11 +45,13 @@ class DataFrameTableModel(QAbstractTableModel):
         df: Optional[pd.DataFrame] = None,
         *,
         editables: Optional[set[str]] = None,
+        col_estado: Optional[str] = None,
         parent=None,
     ):
         super().__init__(parent)
         self._df = df.copy() if df is not None else pd.DataFrame()
         self._editables = set(editables or ())
+        self._col_estado = col_estado
 
     def actualizar(self, df: pd.DataFrame) -> None:
         self.beginResetModel()
@@ -80,12 +98,21 @@ class DataFrameTableModel(QAbstractTableModel):
         col = str(self._df.columns[index.column()])
         es_nulo = val is None or (isinstance(val, float) and pd.isna(val))
 
+        if role == Qt.BackgroundRole and self._col_estado and self._col_estado in self._df.columns:
+            est = str(self._df.iloc[index.row()][self._col_estado] or "").strip().lower()
+            color = _BG_ESTADO.get(est)
+            if color is not None:
+                return QBrush(color)
+            return None
+
         if role == Qt.EditRole:
             return "" if es_nulo else str(val)
 
         if role == Qt.DisplayRole:
             if es_nulo:
                 return ""
+            if col in _COLS_BOOL:
+                return "Sí" if bool(val) else "No"
             if col in _COLS_MONEDA:
                 try:
                     return f"${float(val):,.2f}"
@@ -106,6 +133,8 @@ class DataFrameTableModel(QAbstractTableModel):
         if role == Qt.TextAlignmentRole:
             if col in _COLS_MONEDA or col in _COLS_DEC4 or col in _COLS_DEC2:
                 return int(Qt.AlignRight | Qt.AlignVCenter)
+            if col in _COLS_BOOL:
+                return int(Qt.AlignCenter | Qt.AlignVCenter)
             return int(Qt.AlignLeft | Qt.AlignVCenter)
 
         return None
@@ -118,7 +147,9 @@ class DataFrameTableModel(QAbstractTableModel):
             return False
         txt = str(value if value is not None else "").strip()
         nuevo = value
-        if col in _COLS_MONEDA or col in _COLS_DEC4 or col in _COLS_DEC2:
+        if col in _COLS_BOOL:
+            nuevo = txt.lower() in ("1", "true", "si", "sí", "s", "yes", "y")
+        elif col in _COLS_MONEDA or col in _COLS_DEC4 or col in _COLS_DEC2:
             if txt == "":
                 nuevo = None
             else:
@@ -133,12 +164,25 @@ class DataFrameTableModel(QAbstractTableModel):
 
 
 class RevisionTableModel(DataFrameTableModel):
-    """Modelo editable de la cola de Revisión."""
+    """Modelo editable de la cola de Revisión con código de color por estado."""
 
     def __init__(self, df: Optional[pd.DataFrame] = None, parent=None):
         super().__init__(
             df,
             editables={"estado", "cantidad", "descripcion", "pu_manual"},
+            col_estado="estado",
+            parent=parent,
+        )
+
+
+class PresupuestoTableModel(DataFrameTableModel):
+    """Modelo de Presupuesto con `PU local` editable (B-19)."""
+
+    def __init__(self, df: Optional[pd.DataFrame] = None, parent=None):
+        super().__init__(
+            df,
+            editables={"PU local"},
+            col_estado="Estado",
             parent=parent,
         )
 
@@ -150,5 +194,20 @@ class ApuTableModel(DataFrameTableModel):
         super().__init__(
             df,
             editables={"Cantidad", "Costo unit."},
+            parent=parent,
+        )
+
+
+class ComponentesApuModel(DataFrameTableModel):
+    """Modelo editable de componentes de un borrador `PU_LAB`."""
+
+    def __init__(self, df: Optional[pd.DataFrame] = None, parent=None):
+        super().__init__(
+            df,
+            editables={
+                "tipo", "clave", "id_temporal", "descripcion", "unidad",
+                "modo_cantidad", "cantidad", "rendimiento",
+                "factor_desperdicio", "es_porcentual", "nota",
+            },
             parent=parent,
         )

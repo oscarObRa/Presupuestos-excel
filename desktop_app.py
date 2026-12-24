@@ -30,10 +30,12 @@ def main() -> int:
         )
         return 1
 
-    from src.ui_qt.main_window import MainWindow
+    from src.ui_qt.main_window import APP_QSS, MainWindow
 
     app = QApplication(sys.argv)
     app.setApplicationName("Presupuestador PONTEM")
+    app.setStyle("Fusion")
+    app.setStyleSheet(APP_QSS)
     win = MainWindow()
     win.show()
     return app.exec()

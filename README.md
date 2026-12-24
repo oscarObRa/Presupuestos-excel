@@ -225,8 +225,10 @@ python desktop_app.py
 
 O haz doble clic en **`iniciar_desktop.bat`**. Consume la misma capa
 `src/sesion_service.py` y `src/workbench.py` con workers en segundo plano
-(`QThread`), tablas Qt nativas y 5 pestañas (`Revisión`, `Presupuesto`, `APU`,
-`Validación` y `Staging SQL`).
+(`QThread`), tablas Qt nativas y 6 pestañas (`Revisión` con doble clic → modal
+APU, candidatos/catálogo/aliases locales y diálogo completo de Apu + staging,
+`Presupuesto` con `PU local` editable, `APU`, `Hojas del libro`, `Validación` y
+`Staging SQL`). Pruebas interactivas: `pytest tests/test_ui_qt_pytest.py -q`.
 
 ### Línea de comandos (CLI)
 
