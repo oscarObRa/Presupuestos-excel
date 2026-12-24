@@ -90,6 +90,19 @@ from src.retorno_costeo import (
     resumen_propuesta,
     validar_propuesta,
 )
+from src.apu_headless_client import (
+    ApuHeadlessError,
+    aprobar as apu_headless_aprobar,
+    crear_insumo_faltante as apu_headless_crear_insumo,
+    editar_componentes as apu_headless_editar,
+    exportar_excel as apu_headless_exportar,
+    generar as apu_headless_generar,
+    mensaje_error as apu_headless_error,
+    normalizar as apu_headless_normalizar,
+    obtener as apu_headless_obtener,
+    rechazar as apu_headless_rechazar,
+    validar as apu_headless_validar,
+)
 from src.workbench import (
     ESTADOS,
     ESTADOS_PENDIENTES,
@@ -143,6 +156,7 @@ _DEFAULTS = {
     "validacion": None,
     "export_xlsx": None,
     "export_pdf": None,
+    "apu_borradores": {},
 }
 
 
@@ -820,6 +834,419 @@ def dialogo_apu(tok: str):
                   disabled=True, key=f"prop_send_{tok}")
 
 
+# ---------------------------------------------------------------------------
+# Integración con Apu (PU_LAB via `apu_headless` CLI local, contrato v1.0)
+# ---------------------------------------------------------------------------
+
+_CAMPOS_COMP_APU = [
+    "tipo", "clave", "id_temporal", "descripcion", "unidad", "modo_cantidad",
+    "cantidad", "rendimiento", "factor_desperdicio", "es_porcentual",
+    "es_estimado", "requiere_revision", "confianza", "nota",
+]
+_TIPOS_COMP_APU = ["material", "mano_obra", "equipo", "herramienta", "auxiliar"]
+_ALCANCES_APU = {
+    "ambiguo": "Ambiguo (asumir suministro + colocación)",
+    "suministro": "Solo suministro",
+    "suministro_colocacion": "Suministro + colocación",
+}
+
+
+def _apu_registro(tok: str) -> dict:
+    mapa = st.session_state.get("apu_borradores") or {}
+    return dict(mapa.get(tok) or {})
+
+
+def _apu_guardar_registro(tok: str, **cambios):
+    mapa = dict(st.session_state.get("apu_borradores") or {})
+    reg = dict(mapa.get(tok) or {})
+    for k, v in cambios.items():
+        if v is None:
+            reg.pop(k, None)
+        else:
+            reg[k] = v
+    if reg:
+        mapa[tok] = reg
+    else:
+        mapa.pop(tok, None)
+    st.session_state["apu_borradores"] = mapa
+
+
+def _valor_limpio(v):
+    try:
+        if v is None or pd.isna(v):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, str):
+        v = v.strip()
+        return v or None
+    return v
+
+
+def _df_componentes_apu(componentes: list[dict]) -> pd.DataFrame:
+    filas = []
+    for comp in componentes or []:
+        fila = {
+            "tipo": comp.get("tipo") or "material",
+            "clave": comp.get("clave") or "",
+            "id_temporal": comp.get("id_temporal") or "",
+            "descripcion": comp.get("descripcion") or "",
+            "unidad": comp.get("unidad") or "",
+            "modo_cantidad": comp.get("modo_cantidad") or "cantidad",
+            "cantidad": comp.get("cantidad"),
+            "rendimiento": comp.get("rendimiento"),
+            "factor_desperdicio": float(comp.get("factor_desperdicio") or 0.0),
+            "es_porcentual": bool(comp.get("es_porcentual")),
+            "es_estimado": bool(comp.get("es_estimado")),
+            "requiere_revision": bool(comp.get("requiere_revision")),
+            "confianza": float(comp.get("confianza") if comp.get("confianza") is not None else 0.8),
+            "nota": comp.get("nota") or "",
+        }
+        filas.append(fila)
+    return pd.DataFrame(filas, columns=_CAMPOS_COMP_APU)
+
+
+def _componentes_desde_df(df_edit: pd.DataFrame, originales: list[dict]) -> list[dict]:
+    salida = []
+    for idx, fila in df_edit.iterrows():
+        base = {}
+        try:
+            i = int(idx)
+            if float(idx) == i and 0 <= i < len(originales):
+                base = dict(originales[i])
+        except (TypeError, ValueError):
+            base = {}
+        comp = dict(base)
+        for campo in _CAMPOS_COMP_APU:
+            valor = fila.get(campo)
+            if campo in ("es_porcentual", "es_estimado", "requiere_revision"):
+                comp[campo] = bool(valor) if not pd.isna(valor) else False
+            elif campo in ("cantidad", "rendimiento", "factor_desperdicio", "confianza"):
+                v = _valor_limpio(valor)
+                comp[campo] = float(v) if v is not None else (0.0 if campo != "confianza" else 0.8)
+            else:
+                comp[campo] = _valor_limpio(valor)
+        comp["tipo"] = comp.get("tipo") or "material"
+        comp["modo_cantidad"] = comp.get("modo_cantidad") or "cantidad"
+        if comp["modo_cantidad"] == "rendimiento":
+            comp["cantidad"] = None
+        else:
+            comp["rendimiento"] = None
+        # Ignorar filas nuevas totalmente vacías del editor.
+        if not base and not (comp.get("descripcion") or comp.get("clave") or comp.get("id_temporal")):
+            continue
+        salida.append(comp)
+    return salida
+
+
+@st.dialog("🧩 Completar con Apu (PU_LAB)", width="large")
+def dialogo_completar_con_apu(tok: str):
+    res = next((r for r in resultados if r.get("_token") == tok), None)
+    if res is None:
+        st.error("No se encontró el concepto.")
+        return
+    st.markdown(f"**{res.get('id_entrada', '')}** · {res.get('concepto_entrada', '')}")
+    st.caption(
+        "Apu usa el CLI local `apu_headless` de PU_LAB (sin Streamlit de PU_LAB, "
+        "sin precios en la respuesta). La promoción a la canónica **no** se hace "
+        "desde aquí; queda para el flujo staging/Costeo."
+    )
+
+    reg = _apu_registro(tok)
+    codigo = reg.get("borrador_codigo")
+
+    with st.expander("🤖 Generar borrador con Apu", expanded=not codigo):
+        g1, g2, g3 = st.columns([3, 1, 1])
+        with g1:
+            concepto_apu = st.text_area(
+                "Concepto para Apu",
+                value=str(res.get("concepto_entrada") or ""),
+                key=f"apu_gen_concepto_{tok}",
+            )
+        with g2:
+            unidad_apu = st.text_input(
+                "Unidad",
+                value=str(res.get("unidad_entrada") or res.get("unidad_sugerida") or "m2"),
+                key=f"apu_gen_unidad_{tok}",
+            )
+        with g3:
+            alcance_apu = st.selectbox(
+                "Alcance",
+                options=list(_ALCANCES_APU.keys()),
+                format_func=lambda k: _ALCANCES_APU[k],
+                key=f"apu_gen_alcance_{tok}",
+            )
+        clave_apu = st.text_input(
+            "Clave de concepto (opcional; vacío = Apu crea PRE-XXXX)",
+            value="",
+            key=f"apu_gen_clave_{tok}",
+        )
+        if st.button("🤖 Generar borrador con Apu", type="primary",
+                     key=f"apu_gen_btn_{tok}"):
+            if len(concepto_apu.strip()) < 3 or not unidad_apu.strip():
+                st.warning("Escribe un concepto (mín. 3 caracteres) y una unidad.")
+            else:
+                try:
+                    with st.spinner("Apu está trabajando (LLM + catálogo)... puede tardar unos segundos."):
+                        resp = apu_headless_generar(
+                            concepto_apu.strip(),
+                            unidad_apu.strip(),
+                            alcance=alcance_apu,
+                            clave_concepto=clave_apu.strip() or None,
+                            sesion_id=st.session_state.get("sesion_apu_id")
+                            or f"presup-{st.session_state.get('archivo_nombre') or 'sesion'}",
+                        )
+                except ApuHeadlessError as exc:
+                    st.error(f"No se pudo ejecutar Apu: {exc}")
+                else:
+                    if not resp.get("ok"):
+                        st.error(f"Apu no pudo generar el borrador: {apu_headless_error(resp)}")
+                    else:
+                        data = resp.get("data") or {}
+                        codigo = data.get("borrador_codigo")
+                        _apu_guardar_registro(
+                            tok,
+                            borrador_codigo=codigo,
+                            clave_concepto=data.get("clave_concepto"),
+                            estado=data.get("estado") or "borrador_ia",
+                        )
+                        st.success(
+                            f"Borrador `{codigo}` generado · clave provisional "
+                            f"`{data.get('clave_concepto', '')}` · estado `{data.get('estado', '')}`."
+                        )
+
+    if not codigo:
+        return
+
+    try:
+        resp_o = apu_headless_obtener(codigo)
+    except ApuHeadlessError as exc:
+        st.error(f"No se pudo consultar el borrador: {exc}")
+        return
+    if not resp_o.get("ok"):
+        st.error(f"No se pudo obtener el borrador: {apu_headless_error(resp_o)}")
+        return
+
+    datos = resp_o.get("data") or {}
+    payload = datos.get("payload") or {}
+    estado = datos.get("estado") or reg.get("estado") or ""
+    _apu_guardar_registro(tok, estado=estado, clave_concepto=datos.get("clave_concepto"))
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Borrador", datos.get("borrador_codigo") or codigo)
+    m2.metric("Estado", estado or "—")
+    m3.metric("Clave", datos.get("clave_concepto") or "—")
+    m4.metric("Confianza", f"{float(datos.get('confianza_global') or 0):.2f}")
+
+    alertas = payload.get("alertas") or datos.get("alertas") or []
+    supuestos = payload.get("supuestos") or datos.get("supuestos") or []
+    if alertas:
+        st.warning("Alertas de Apu:\n- " + "\n- ".join(str(a) for a in alertas))
+    if supuestos:
+        with st.expander("Supuestos de Apu"):
+            for s in supuestos:
+                st.write(f"- {s}")
+
+    pendientes = datos.get("pendientes") or []
+    if pendientes:
+        with st.expander(f"Insumos pendientes ({len(pendientes)})"):
+            st.dataframe(pd.DataFrame(pendientes), width="stretch", hide_index=True)
+
+    componentes = payload.get("componentes") or []
+    advertencias = resp_o.get("advertencias") or []
+    if advertencias:
+        st.info("Advertencias: " + " | ".join(str(a) for a in advertencias))
+
+    actor = st.text_input("Actor (bitácora de revisión)", value="USUARIO",
+                          key=f"apu_actor_{tok}")
+    seq = int(st.session_state.get(f"apu_seq_{tok}_{codigo}", 0))
+
+    st.subheader("Componentes de la matriz")
+    if componentes:
+        df_comp = _df_componentes_apu(componentes)
+        df_edit = st.data_editor(
+            df_comp,
+            width="stretch",
+            height=280,
+            num_rows="dynamic",
+            key=f"apu_comp_edit_{tok}_{codigo}_{seq}",
+            column_config={
+                "tipo": st.column_config.SelectboxColumn(options=_TIPOS_COMP_APU),
+                "modo_cantidad": st.column_config.SelectboxColumn(options=["cantidad", "rendimiento"]),
+                "cantidad": st.column_config.NumberColumn(format="%.4f", min_value=0.0),
+                "rendimiento": st.column_config.NumberColumn(format="%.4f", min_value=0.0),
+                "factor_desperdicio": st.column_config.NumberColumn(format="%.4f", min_value=0.0),
+                "confianza": st.column_config.NumberColumn(format="%.2f", min_value=0.0, max_value=1.0),
+            },
+        )
+        if st.button("💾 Guardar componentes", key=f"apu_save_{tok}"):
+            nuevos = _componentes_desde_df(df_edit, componentes)
+            try:
+                resp_e = apu_headless_editar(codigo, nuevos, actor=actor)
+            except ApuHeadlessError as exc:
+                st.error(f"No se pudo guardar: {exc}")
+            else:
+                if not resp_e.get("ok"):
+                    st.error(f"Apu rechazó los cambios: {apu_headless_error(resp_e)}")
+                else:
+                    st.session_state[f"apu_seq_{tok}_{codigo}"] = seq + 1
+                    st.success("Componentes guardados en el borrador (con diff registrado).")
+                    st.rerun()
+    else:
+        st.info("El borrador no trae componentes todavía. Puedes capturarlos manualmente o regenerar.")
+
+    with st.expander("🔎 Normalizar insumo contra el catálogo (sin precios)"):
+        n1, n2 = st.columns([3, 1])
+        with n1:
+            texto_norm = st.text_input("Texto del insumo", key=f"apu_norm_txt_{tok}_{codigo}")
+        with n2:
+            tipo_norm = st.selectbox(
+                "Tipo (opcional)",
+                options=["", "material", "mano_obra", "equipo", "herramienta", "auxiliar"],
+                format_func=lambda x: x or "(todos)",
+                key=f"apu_norm_tipo_{tok}_{codigo}",
+            )
+        if st.button("Buscar candidatos", key=f"apu_norm_btn_{tok}_{codigo}"):
+            if not texto_norm.strip():
+                st.warning("Escribe el texto del insumo.")
+            else:
+                try:
+                    resp_n = apu_headless_normalizar(
+                        texto_norm.strip(), tipo=tipo_norm or None, limite=8)
+                except ApuHeadlessError as exc:
+                    st.error(str(exc))
+                else:
+                    if resp_n.get("ok"):
+                        st.session_state[f"apu_norm_cands_{tok}_{codigo}"] = (
+                            resp_n.get("data") or {}).get("candidatos") or []
+                    else:
+                        st.error(apu_headless_error(resp_n))
+        cands = st.session_state.get(f"apu_norm_cands_{tok}_{codigo}") or []
+        if cands:
+            df_c = pd.DataFrame(cands)
+            cols = [c for c in ("clave", "descripcion", "tipo", "unidad", "fuente", "coincidencia") if c in df_c.columns]
+            st.dataframe(df_c[cols] if cols else df_c, width="stretch", hide_index=True)
+            st.caption("Copia la clave elegida a la tabla de componentes y pulsa Guardar componentes.")
+
+    with st.expander("➕ Crear insumo faltante (cola pendiente)"):
+        f1, f2, f3 = st.columns([3, 1, 1])
+        with f1:
+            desc_f = st.text_input("Descripción del insumo", key=f"apu_ins_desc_{tok}_{codigo}")
+        with f2:
+            uni_f = st.text_input("Unidad", value="pza", key=f"apu_ins_uni_{tok}_{codigo}")
+        with f3:
+            tipo_f = st.selectbox("Tipo", _TIPOS_COMP_APU, key=f"apu_ins_tipo_{tok}_{codigo}")
+        just_f = st.text_input("Justificación", key=f"apu_ins_just_{tok}_{codigo}")
+        if st.button("Crear insumo pendiente", key=f"apu_ins_btn_{tok}_{codigo}"):
+            if not desc_f.strip() or not uni_f.strip():
+                st.warning("Descripción y unidad son obligatorias.")
+            else:
+                try:
+                    resp_f = apu_headless_crear_insumo(
+                        desc_f.strip(), uni_f.strip(), tipo=tipo_f,
+                        borrador_codigo=codigo, justificacion=just_f.strip() or None,
+                        actor=actor)
+                except ApuHeadlessError as exc:
+                    st.error(str(exc))
+                else:
+                    if resp_f.get("ok"):
+                        id_temp = (resp_f.get("data") or {}).get("id_temporal")
+                        st.session_state[f"apu_ins_temp_{tok}_{codigo}"] = id_temp
+                        st.success(f"Insumo pendiente creado: `{id_temp}`. Úsalo en la tabla de componentes con clave vacía.")
+                    else:
+                        st.error(apu_headless_error(resp_f))
+        id_temp_guardado = st.session_state.get(f"apu_ins_temp_{tok}_{codigo}")
+        if id_temp_guardado:
+            st.caption(f"Último id_temporal creado: `{id_temp_guardado}`")
+
+    st.subheader("Validación y decisión")
+    v1, v2 = st.columns(2)
+    with v1:
+        if st.button("🧪 Validar borrador", key=f"apu_val_btn_{tok}"):
+            try:
+                resp_v = apu_headless_validar(codigo)
+            except ApuHeadlessError as exc:
+                st.error(str(exc))
+            else:
+                if not resp_v.get("ok"):
+                    st.error(apu_headless_error(resp_v))
+                else:
+                    st.session_state[f"apu_val_{tok}_{codigo}"] = resp_v.get("data") or {}
+    with v2:
+        if st.button("📥 Exportar Excel", key=f"apu_xls_btn_{tok}"):
+            try:
+                resp_x = apu_headless_exportar(codigo)
+            except ApuHeadlessError as exc:
+                st.error(str(exc))
+            else:
+                if resp_x.get("ok"):
+                    st.success(f"Excel exportado: `{(resp_x.get('data') or {}).get('archivo', '')}`")
+                else:
+                    st.error(apu_headless_error(resp_x))
+    val_data = st.session_state.get(f"apu_val_{tok}_{codigo}")
+    if val_data:
+        if val_data.get("valido"):
+            st.success("Apu: validación sin bloqueos.")
+        else:
+            st.error("Apu: el borrador tiene bloqueos.")
+        for b in val_data.get("bloqueos") or []:
+            st.write(f"- Bloqueo: {b}")
+        for a in val_data.get("advertencias") or []:
+            st.write(f"- Advertencia: {a}")
+        pre = val_data.get("pre_promocion") or {}
+        if pre:
+            st.caption(
+                f"Pre-promoción: puede_promover={pre.get('puede_promover')} · "
+                f"errores={len(pre.get('errores') or [])} · "
+                f"advertencias={len(pre.get('advertencias') or [])}"
+            )
+            for e in pre.get("errores") or []:
+                st.write(f"- Pre-promoción: {e}")
+
+    ap1, ap2 = st.columns(2)
+    with ap1:
+        revisado_por = st.text_input("Revisado por", value="USUARIO", key=f"apu_rev_{tok}")
+        aprobado_por = st.text_input("Aprobado por", value="USUARIO", key=f"apu_apr_{tok}")
+        if st.button("✅ Aprobar borrador", type="primary", key=f"apu_aprobar_{tok}"):
+            try:
+                resp_a = apu_headless_aprobar(
+                    codigo, revisado_por=revisado_por.strip() or "USUARIO",
+                    aprobado_por=aprobado_por.strip() or "USUARIO")
+            except ApuHeadlessError as exc:
+                st.error(str(exc))
+            else:
+                if resp_a.get("ok"):
+                    _apu_guardar_registro(tok, estado=(resp_a.get("data") or {}).get("estado") or "aprobado")
+                    st.success("Borrador aprobado en PU_LAB.")
+                    st.rerun()
+                else:
+                    st.error(f"No se pudo aprobar: {apu_headless_error(resp_a)}")
+    with ap2:
+        motivo_rech = st.text_input("Motivo de rechazo", value="", key=f"apu_motivo_{tok}")
+        if st.button("🚫 Rechazar borrador", key=f"apu_rechazar_{tok}"):
+            try:
+                resp_r = apu_headless_rechazar(codigo, motivo=motivo_rech.strip(), actor=actor)
+            except ApuHeadlessError as exc:
+                st.error(str(exc))
+            else:
+                if resp_r.get("ok"):
+                    _apu_guardar_registro(tok, estado="rechazado")
+                    st.warning("Borrador rechazado.")
+                    st.rerun()
+                else:
+                    st.error(apu_headless_error(resp_r))
+
+    st.divider()
+    st.caption(
+        "📤 La promoción a `costos_canonico.db` no se ejecuta desde Presupuestos. "
+        "Este contrato v1.0 exige `--confirmar` y escribe directo a producción; "
+        "la salida controlada a staging SQL y la importación por Costeo quedan "
+        "para la siguiente fase."
+    )
+    st.button("📤 Promover a staging SQL (pendiente de contrato staging)",
+              disabled=True, key=f"apu_promover_{tok}")
+
+
 tab_rev, tab_pres, tab_apu, tab_hojas, tab_val, tab_exp = st.tabs([
     "📋 Revisión", "💰 Presupuesto", "🧾 APU", "📚 Hojas del libro",
     "✅ Validación", "📤 Exportar",
@@ -988,6 +1415,24 @@ with tab_rev:
                          help="Abre el desglose del APU y el PU local en una ventana "
                               "para verlo y guardarlo."):
                 dialogo_apu(tok_sel)
+
+            _pu_sel = _num(df_rev.loc[tok_sel, "pu_efectivo"])
+            if st.button(
+                "🧩 Completar con Apu",
+                key=f"completar_apu_{tok_sel}",
+                type="primary" if _pu_sel <= 0 else "secondary",
+                help="Genera un borrador de APU con el agente Apu de PU_LAB "
+                     "(CLI local, sin precios en la respuesta) para revisarlo, "
+                     "validarlo y aprobarlo.",
+            ):
+                dialogo_completar_con_apu(tok_sel)
+            _reg_apu = _apu_registro(tok_sel)
+            if _reg_apu.get("borrador_codigo"):
+                st.caption(
+                    f"🧩 Borrador Apu: `{_reg_apu.get('borrador_codigo')}` · "
+                    f"clave `{_reg_apu.get('clave_concepto') or '—'}` · "
+                    f"estado **{_reg_apu.get('estado') or '—'}**"
+                )
 
             with st.expander("🔗 Guardar este texto como alias local"):
                 st.caption(

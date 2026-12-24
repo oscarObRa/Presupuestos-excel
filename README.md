@@ -576,32 +576,57 @@ Si el libro tiene errores, además se guarda una copia como
 
 ## Plan futuro: Apu, staging SQL y migración a PySide6
 
-**Estado:** plan acordado, pendiente de implementar (2026-12-23).
+**Estado (2026-12-23):**
+- **Fase 1 — HECHO en PU_LAB:** contrato CLI local v1.0 (`apu_headless`) —
+  `C:\Pontem_dev\PU_LAB\src\apu_headless.py`,
+  `C:\Pontem_dev\PU_LAB\docs\CONTRATO_CLI_APU.md` y wrapper `apu_headless.bat`.
+- **Fase 3 — EN CURSO:** cliente local en este repo
+  (`src/apu_headless_client.py`) y botón **“Completar con Apu”** en la pestaña
+  Revisión del Streamlit actual.
+- **Fase 2 (staging SQL)** y **Fase 4 (PySide6)** pendientes.
 
 La secuencia es deliberada: **no se migra el frontend hasta que Apu esté
 integrado y el flujo completo esté validado**. Streamlit se queda como
 laboratorio de pruebas, no como destino final.
 
-### Fase 1 — Exponer Apu como CLI + API
+### Fase 1 — Exponer Apu como CLI + API (`apu_headless`)
 
 - El Streamlit de `PU_LAB` (`apps/laboratorio_app.py`) queda como **banco de
   pruebas** para validar generación, revisión y aprobación. No se invierte más
   en su interfaz.
-- El núcleo de Apu se expone sin UI con dos clientes sobre los mismos servicios:
-  - **CLI** (Typer) para solicitar, consultar, revisar, aprobar/rechazar y
-    promover borradores.
-  - **API local** (FastAPI) con los mismos casos de uso, progreso de tareas
-    largas (SSE/WebSocket) y contrato estable para futuros clientes.
-- Comandos de referencia:
-  ```bat
-  apu solicitar "muro de tablaroca de 1/2 pulgada" --unidad m2 --alcance ambiguo
-  apu estado BR-xxxx
-  apu aprobar BR-xxxx --aprobado-por "Ing. ..."
-  apu promover BR-xxxx --destino staging
+- El contrato vigente es un **CLI local por subproceso + JSON** (sin servidor
+  HTTPS ni Streamlit):
+  ```text
+  otro repo/front end --(subprocess + JSON)--> apu_headless.py --> PU_LAB
   ```
-- La integración con este repo se hace por **CLI/API o paquete**, no importando
-  `PU_LAB\src` directamente (ambos repos usan el nombre `src` y hay rutas
-  fijas que deben volverse configurables).
+  - **stdout**: un único JSON UTF-8 con `schema_version=1.0`, `comando`, `ok`,
+    `exit_code`, `data`, `errores[]`, `advertencias[]`.
+  - **stderr**: progreso/diagnóstico del agente (no se parsea como JSON).
+  - Soporta `--request-file`/`--request-json` y `--response-file`.
+  - Comandos: `info`, `generar`, `normalizar`, `normalizar-lineas`,
+    `crear-manual`, `obtener`, `listar`, `validar`, `editar-componentes`,
+    `agregar-componentes`, `crear-insumo-faltante`, `resolver-pendiente`,
+    `aprobar`, `rechazar`, `exportar-excel`, `importar-excel`, `promover`.
+  - **Regla financiera:** ni el LLM ni las respuestas de `generar`/`normalizar`
+    exponen precios ni costos unitarios.
+- Comandos de referencia (desde `PU_LAB` o con ruta absoluta):
+  ```bat
+  python C:\Pontem_dev\PU_LAB\src\apu_headless.py info
+  python C:\Pontem_dev\PU_LAB\src\apu_headless.py generar --concepto "muro de tablaroca de 1/2 pulgada" --unidad m2 --alcance ambiguo
+  python C:\Pontem_dev\PU_LAB\src\apu_headless.py obtener --borrador BR-xxxx
+  python C:\Pontem_dev\PU_LAB\src\apu_headless.py aprobar --borrador BR-xxxx --revisado-por "Ing. ..." --aprobado-por "Ing. ..."
+  ```
+- La integración con este repo se hace por **subproceso + JSON** a través de
+  `src/apu_headless_client.py`, no importando `PU_LAB\src` directamente (ambos
+  repos usan el nombre `src`). Variables de entorno opcionales:
+  `PONTEM_APU_HEADLESS`, `PONTEM_APU_LAB`, `PONTEM_APU_PYTHON`,
+  `PONTEM_APU_TIMEOUT`.
+- La **API local FastAPI** queda como opción posterior si PySide6 necesita
+  desacoplar procesos/streaming; el contrato CLI actual ya permite consumir Apu
+  desde cualquier front end local.
+- En el contrato v1.0 `promover --confirmar` escribe directo a
+  `costos_canonico.db`; por eso **no se expone desde la UI de Presupuestos** y
+  se usará únicamente cuando exista el staging SQL de la Fase 2.
 
 ### Fase 2 — Staging SQL con la estructura de la canónica
 
@@ -615,7 +640,9 @@ laboratorio de pruebas, no como destino final.
   hash del payload y notas.
 - **Solo borradores `aprobado` se escriben al staging**, de forma atómica. La
   promoción desde Apu apunta al staging por defecto; la escritura directa a
-  `costos_canonico.db` queda deshabilitada.
+  `costos_canonico.db` queda deshabilitada. *(Pendiente: el contrato CLI v1.0
+  todavía ofrece `promover --confirmar` contra la canónica; habrá que añadir el
+  destino staging o un comando `promover-staging`.)*
 - El staging puede llevar conceptos provisionales `PRE-XXXX`, versiones nuevas
   de APU y altas de insumos. Los `insumo_pendiente` sin resolver deben quedar
   bloqueados o viajar con clave provisional marcada para revisión de Costeo.
@@ -632,15 +659,20 @@ laboratorio de pruebas, no como destino final.
 
 ### Fase 3 — Integrar Apu en el Streamlit actual de Presupuestos
 
-- Sin migrar todavía la UI de este repo. En la pestaña **Revisión**, para una
-  fila `sin_match` o con PU $0, añadir **“Completar con Apu”**.
-- Al pulsarlo se envía al CLI/API: descripción, unidad, alcance y contexto
-  opcional del proyecto/partida. Apu crea el borrador y devuelve
-  `borrador_codigo` y la clave provisional `PRE-XXXX`.
-- La UI actual muestra el estado del borrador
-  (`borrador_ia → en_revision → aprobado → en_staging → en_canonica`) y mantiene
-  la relación con el token del renglón. La revisión y aprobación se hacen en
-  Apu; este repo **nunca escribe en la canónica**.
+- **Implementación inicial en curso:** sin migrar todavía la UI de este repo.
+  En la pestaña **Revisión**, para la fila seleccionada (destacado si está
+  `sin_match` o con PU $0) existe el botón **“Completar con Apu”**.
+- Al pulsarlo se invoca `src/apu_headless_client.py` → `apu_headless`:
+  descripción, unidad, alcance y clave opcional. Apu crea el borrador y
+  devuelve `borrador_codigo` y la clave provisional `PRE-XXXX`.
+- El diálogo permite además: ver componentes/alertas/supuestos, editar la
+  matriz (`editar-componentes`), normalizar insumos (`normalizar`),
+  crear insumos faltantes (`crear-insumo-faltante`), validar, exportar Excel,
+  aprobar o rechazar el borrador.
+- La relación `token → borrador_codigo` se conserva en la sesión y se muestra
+  el estado (`borrador_ia → en_revision → aprobado`). La UI no aplica precios
+  del borrador ni escribe en la canónica; cuando exista staging, el estado se
+  ampliará a `en_staging → en_canonica`.
 - Una vez que Costeo importa el APU a la canónica, la siguiente carga del
   catálogo vivo lo encuentra automáticamente. Hasta entonces sigue siendo una
   propuesta en staging (puede mostrarse como PU local temporal claramente
