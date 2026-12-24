@@ -23,6 +23,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
+from src.especificacion import limpiar_codigos
 from src.matcher import normalizar, normalizar_unidad
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -85,7 +86,17 @@ def _ahora() -> str:
 # ---------------------------------------------------------------------------
 
 def clave_alias(texto: str, unidad: str) -> str:
-    """Llave estable del alias. El mismo texto en KG y TON NO comparte alias."""
+    """Llave estable del alias por especificación sin nomenclatura + unidad (B-27).
+
+    El mismo texto en KG y TON NO comparte alias; en cambio `ZA.01` y `ZA.08`
+    con la misma especificación técnica sí comparten alias.
+    """
+    sin_cod = normalizar(limpiar_codigos(texto))
+    base = sin_cod or normalizar(texto)
+    return f"{base}||{normalizar_unidad(unidad)}"
+
+
+def _clave_alias_completa(texto: str, unidad: str) -> str:
     return f"{normalizar(texto)}||{normalizar_unidad(unidad)}"
 
 
@@ -146,8 +157,9 @@ def quitar_alias(texto: str, unidad: str, ruta=None) -> tuple[dict, bool]:
 
 
 def resolver_alias(store: Optional[dict], texto: str, unidad: str) -> Optional[dict]:
-    """Registro de alias para texto+unidad, o None."""
-    return indice_aliases(store).get(clave_alias(texto, unidad))
+    """Registro de alias para especificación+unidad (con respaldo a texto completo)."""
+    idx = indice_aliases(store)
+    return idx.get(clave_alias(texto, unidad)) or idx.get(_clave_alias_completa(texto, unidad))
 
 
 def alias_redundante(texto: str, unidad: str,

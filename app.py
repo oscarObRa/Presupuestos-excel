@@ -59,16 +59,11 @@ REPO_PONTEM_DEFAULT = detectar_repo_pontem()
 import streamlit as st
 import pandas as pd
 
-from src.lector_entrada import leer_entrada
 from src.matcher import (
-    Matcher,
     PISO_BUSQUEDA,
     UMBRAL_CONFIRMADO,
     UMBRAL_PREFERENTE,
 )
-from src.constructor import construir_presupuesto
-from src.apu_db import ProveedorAPU
-from src.costeo_client import ClienteCosteo
 from src.local_data import (
     cargar_aliases,
     cargar_conceptos,
@@ -79,16 +74,23 @@ from src.local_data import (
     indice_aliases,
     indice_conceptos,
     indice_precios,
-    precios_vigentes,
     quitar_alias,
     quitar_concepto_local,
     quitar_precio,
 )
-from src.retorno_costeo import (
-    construir_propuesta,
-    exportar_propuesta,
-    resumen_propuesta,
-    validar_propuesta,
+from src.sesion_service import (
+    ALCANCES_APU as _ALCANCES_APU,
+    TIPOS_COMP_APU as _TIPOS_COMP_APU,
+    actualizar_correccion,
+    analizar_bytes_entrada,
+    calcular_estado_sesion,
+    componentes_desde_df as _componentes_desde_df,
+    df_componentes_apu as _df_componentes_apu,
+    exportar_entregables,
+    generar_borrador_propuesta,
+    guardar_apu_en_correcciones,
+    lineas_desde_tabla_apu,
+    recomparar_sesion,
 )
 from src.apu_headless_client import (
     ApuHeadlessError,
@@ -107,20 +109,13 @@ from src.workbench import (
     ESTADOS,
     ESTADOS_PENDIENTES,
     ETIQUETAS_ESTADO,
-    aplicar_correcciones,
-    aplicar_lineas_apu,
-    cargar_apus,
     construir_vista_previa,
     firma_sesion,
     fusionar_edicion,
     fusionar_pu,
     leer_hojas,
-    overrides_apu,
-    resumen_estados,
     tabla_desglose,
-    tabla_presupuesto,
     tabla_revision,
-    tokens_resultados,
 )
 
 # ---------------------------------------------------------------------------
@@ -208,44 +203,10 @@ def _num(valor, default: float = 0.0) -> float:
 
 
 def _set_correccion(tok: str, **cambios):
-    """Actualiza (o crea) la corrección de una fila."""
-    corr = dict(st.session_state.get("correcciones") or {})
-    actual = dict(corr.get(tok) or {})
-    for k, v in cambios.items():
-        if v is None:
-            actual.pop(k, None)
-        else:
-            actual[k] = v
-    if actual:
-        corr[tok] = actual
-    else:
-        corr.pop(tok, None)
-    st.session_state["correcciones"] = corr
-
-
-def _matcher_con_locales(cliente):
-    """Matcher con los aliases y conceptos locales vigentes (B-18).
-
-    La regla de coincidencia es fija (B-23): 75 % confirmado, 35 % piso.
-    """
-    return Matcher(
-        cliente=cliente,
-        aliases=indice_aliases(cargar_aliases()),
-        locales=indice_conceptos(cargar_conceptos()),
+    """Actualiza (o crea) la corrección de una fila vía sesion_service."""
+    st.session_state["correcciones"] = actualizar_correccion(
+        st.session_state.get("correcciones"), tok, **cambios
     )
-
-
-def _correcciones_precios_locales(resultados: list[dict]) -> dict:
-    """Correcciones `pu_manual` para los precios locales vigentes (B-18)."""
-    vigentes = precios_vigentes(cargar_precios())
-    if not vigentes:
-        return {}
-    out = {}
-    for tok, res in zip(tokens_resultados(resultados), resultados):
-        clave = str(res.get("clave_sugerida") or "")
-        if clave in vigentes:
-            out[tok] = {"pu_manual": round(float(vigentes[clave]), 4)}
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -423,106 +384,61 @@ if st.session_state["fase"] != "workbench":
         if archivo is None:
             st.error("Primero selecciona un archivo de entrada.")
         else:
-            ruta_entrada = None
             try:
                 with st.status("Analizando conceptos...", expanded=True) as status:
-                    with tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx") as tmp:
-                        tmp.write(archivo.getvalue())
-                        ruta_entrada = tmp.name
+                    prog_ia_holder = {"widget": None}
 
-                    st.write("Leyendo archivo de entrada...")
-                    conceptos = leer_entrada(ruta_entrada)
-                    st.write(f"✓ {len(conceptos)} conceptos leídos")
+                    def _on_prog_ia(etapa: str, actual: int, total: int):
+                        if prog_ia_holder["widget"] is None:
+                            prog_ia_holder["widget"] = st.progress(0.0, text="IA: iniciando...")
+                        frac = min(1.0, max(0.0, actual / max(1, total)))
+                        etq = "expansión" if etapa == "expansion" else "selección"
+                        prog_ia_holder["widget"].progress(
+                            frac, text=f"IA ({etq}): lote {actual}/{total}",
+                        )
 
-                    st.write("Ubicando repo de costos PONTEM...")
-                    cost_client = ClienteCosteo(repo_path) if repo_path else ClienteCosteo()
-                    if not cost_client.disponible:
-                        st.error(f"No se encontró la fuente de costos (BD canónica "
-                                 f"costos_canonico.db o catálogo) en `{repo_path}`")
-                        st.stop()
-                    st.write(f"✓ {cost_client.descripcion_contrato()}")
+                    res_analisis = analizar_bytes_entrada(
+                        archivo.getvalue(),
+                        repo_path=repo_path or None,
+                        usar_ia=usar_ia,
+                        llm_cliente=_llm,
+                        llm_cfg=_llm_cfg,
+                        on_paso=st.write,
+                        on_progreso_ia=_on_prog_ia,
+                    )
+                    if prog_ia_holder["widget"] is not None:
+                        prog_ia_holder["widget"].empty()
 
-                    st.write("Cargando APUs (BD canónica)...")
-                    apu_prov = ProveedorAPU(repo=str(cost_client.repo) if cost_client.repo else None)
-                    if apu_prov.disponible:
-                        n_apus = apu_prov.cargar_indice()
-                        stats_prov = apu_prov.stats().get("canonica", {})
-                        st.write(f"✓ BD canónica: {n_apus:,} APUs "
-                                 f"({stats_prov.get('conceptos', 0):,} conceptos)")
-                    else:
+                    if not res_analisis["apu_provider"].disponible:
                         st.warning("Sin BD canónica: los APUs/Insumos quedarán vacíos.")
-
-                    st.write("Comparando conceptos...")
-                    matcher = _matcher_con_locales(cost_client)
-                    resultados = matcher.emparejar(conceptos)
-                    corr_locales = _correcciones_precios_locales(resultados)
-                    st.session_state["ia_stats"] = None
-
-                    if usar_ia and _llm is not None:
-                        pend = sum(1 for r in resultados
-                                   if r["estado"] in ("dudoso", "sin_match"))
-                        if pend:
-                            st.write(f"Consultando IA ({pend} pendientes)...")
-                            try:
-                                from src.llm import CONFIANZA_MIN_IA, aplicar_sugerencias
-                                ia_stats: dict = {}
-                                prog_ia = st.progress(0.0, text="IA: iniciando...")
-
-                                def _on_prog_ia(etapa: str, actual: int, total: int):
-                                    frac = min(1.0, max(0.0, actual / max(1, total)))
-                                    etq = "expansión" if etapa == "expansion" else "selección"
-                                    prog_ia.progress(
-                                        frac,
-                                        text=f"IA ({etq}): lote {actual}/{total}",
-                                    )
-
-                                sugerencias = _llm.resolver(
-                                    resultados, buscar=matcher.candidatos_para_ia,
-                                    stats=ia_stats, on_progreso=_on_prog_ia)
-                                prog_ia.empty()
-                                aplicadas = aplicar_sugerencias(
-                                    resultados, cost_client, sugerencias,
-                                    auto_aplicar=_llm_cfg.get("auto_aplicar", True),
-                                    confianza_minima=CONFIANZA_MIN_IA)
-                                quedan = sum(1 for r in resultados
-                                             if r["estado"] in ("dudoso", "sin_match"))
-                                ia_stats.update(
-                                    sugerencias=len(sugerencias),
-                                    aplicadas=int(aplicadas),
-                                    no_aplicadas=max(0, len(sugerencias) - int(aplicadas)),
-                                    quedan=quedan,
-                                )
-                                st.session_state["ia_stats"] = ia_stats
-                                st.write(
-                                    f"✓ IA: {ia_stats['pendientes']} pendientes → "
-                                    f"{ia_stats['enviados']} enviados → "
-                                    f"{len(sugerencias)} sugerencias → "
-                                    f"{aplicadas} aplicadas → quedan {quedan}")
-                                if ia_stats.get("lotes_fallidos"):
-                                    st.warning(
-                                        f"{ia_stats['lotes_fallidos']} lote(s) de IA fallaron "
-                                        f"parcialmente: {'; '.join(ia_stats.get('errores_lote') or [])[:250]}")
-                                if ia_stats.get("tope_alcanzado"):
-                                    st.warning(
-                                        f"Se alcanzó el tope de {ia_stats['tope']} "
-                                        f"por corrida; {ia_stats['sin_enviar']} "
-                                        "pendientes no se enviaron.")
-                            except Exception as eia:
-                                st.warning(f"IA: {eia}")
-
-                    stats = matcher.stats_matcheo(resultados)
+                    if res_analisis["ia_error"]:
+                        st.warning(f"IA: {res_analisis['ia_error']}")
+                    ia_st = res_analisis["ia_stats"]
+                    if ia_st:
+                        if ia_st.get("lotes_fallidos"):
+                            st.warning(
+                                f"{ia_st['lotes_fallidos']} lote(s) de IA fallaron "
+                                f"parcialmente: {'; '.join(ia_st.get('errores_lote') or [])[:250]}"
+                            )
+                        if ia_st.get("tope_alcanzado"):
+                            st.warning(
+                                f"Se alcanzó el tope de {ia_st['tope']} "
+                                f"por corrida; {ia_st['sin_enviar']} "
+                                "pendientes no se enviaron."
+                            )
                     status.update(label="Análisis completo", state="complete")
 
-                st.session_state["conceptos"] = conceptos
-                st.session_state["resultados"] = resultados
-                st.session_state["tokens"] = tokens_resultados(resultados)
-                st.session_state["correcciones"] = corr_locales
+                st.session_state["conceptos"] = res_analisis["conceptos"]
+                st.session_state["resultados"] = res_analisis["resultados"]
+                st.session_state["tokens"] = res_analisis["tokens"]
+                st.session_state["correcciones"] = res_analisis["correcciones"]
                 st.session_state["archivo_nombre"] = archivo.name
                 st.session_state["archivo_bytes"] = archivo.getvalue()
-                st.session_state["stats"] = stats
-                st.session_state["cost_client"] = cost_client
-                st.session_state["apu_provider"] = apu_prov
-                st.session_state["matcher"] = matcher
+                st.session_state["stats"] = res_analisis["stats"]
+                st.session_state["ia_stats"] = res_analisis["ia_stats"]
+                st.session_state["cost_client"] = res_analisis["cost_client"]
+                st.session_state["apu_provider"] = res_analisis["apu_provider"]
+                st.session_state["matcher"] = res_analisis["matcher"]
                 st.session_state["repo_usado"] = repo_path
                 st.session_state["fase"] = "workbench"
                 _borrar_vista()
@@ -532,12 +448,6 @@ if st.session_state["fase"] != "workbench":
             except Exception as e:
                 st.error(f"Error: {e}")
                 st.code(traceback.format_exc())
-            finally:
-                if ruta_entrada and os.path.exists(ruta_entrada):
-                    try:
-                        os.unlink(ruta_entrada)
-                    except OSError:
-                        pass
 
     st.divider()
     st.caption("Presupuestador PONTEM · Workbench de revisión · "
@@ -557,21 +467,20 @@ apu_prov = st.session_state["apu_provider"]
 matcher = st.session_state["matcher"]
 proyecto = proyecto_actual()
 
-# Resultados con correcciones aplicadas (nunca se muta el original)
-resultados = aplicar_correcciones(resultados_base, correcciones, tokens,
-                                  cliente=cost_client, apu_provider=apu_prov)
-apus_originales = cargar_apus(resultados, tokens, apu_prov)
-apus = {
-    tok: aplicar_lineas_apu(apu, (correcciones.get(tok) or {}).get("lineas"))
-    for tok, apu in apus_originales.items()
-}
-resumen = resumen_estados(resultados)
-# Precalcular tabla_presupuesto una sola vez por rerun (se usa en tab_pres y tab_exp: B-34)
-df_pres_global, totales_global = tabla_presupuesto(
-    resultados, tokens, proyecto=proyecto, apus=apus,
-    usar_pu_oficial=usar_pu_oficial)
+# Estado derivado en una sola pasada vía sesion_service (B-40)
+_estado = calcular_estado_sesion(
+    resultados_base, correcciones, tokens,
+    cost_client=cost_client, apu_provider=apu_prov,
+    proyecto=proyecto, usar_pu_oficial=usar_pu_oficial,
+)
+resultados = _estado["resultados"]
+apus_originales = _estado["apus_originales"]
+apus = _estado["apus"]
+resumen = _estado["resumen"]
+df_pres_global = _estado["df_pres"]
+totales_global = _estado["totales"]
 
-firma_actual = firma_sesion(resultados_base, correcciones, proyecto, usar_pu_oficial)
+firma_actual = _estado["firma"]
 vista_path = st.session_state.get("vista_path")
 al_dia = bool(vista_path) and st.session_state.get("vista_firma") == firma_actual
 
@@ -674,17 +583,16 @@ with col_c:
                  help="Vuelve a comparar los conceptos con la regla fija (75/65/35) (conserva correcciones)."):
         try:
             with st.spinner("Volviendo a comparar..."):
-                matcher = _matcher_con_locales(matcher.cliente)
-                nuevos = matcher.emparejar(st.session_state["conceptos"])
-                corr_locales = _correcciones_precios_locales(nuevos)
-            st.session_state["matcher"] = matcher
-            st.session_state["resultados"] = nuevos
-            st.session_state["tokens"] = tokens_resultados(nuevos)
-            corr_actual = dict(st.session_state.get("correcciones") or {})
-            for tok, corr in corr_locales.items():
-                corr_actual.setdefault(tok, corr)
-            st.session_state["correcciones"] = corr_actual
-            st.session_state["stats"] = matcher.stats_matcheo(nuevos)
+                recomp = recomparar_sesion(
+                    st.session_state["conceptos"],
+                    matcher.cliente,
+                    st.session_state.get("correcciones"),
+                )
+            st.session_state["matcher"] = recomp["matcher"]
+            st.session_state["resultados"] = recomp["resultados"]
+            st.session_state["tokens"] = recomp["tokens"]
+            st.session_state["correcciones"] = recomp["correcciones"]
+            st.session_state["stats"] = recomp["stats"]
             st.session_state["ia_stats"] = None
             _borrar_vista()
             st.rerun()
@@ -706,51 +614,14 @@ if not vista_path:
 
 def _guardar_apu_correccion(tok: str, lineas: dict, usar_pu: bool, pu: float):
     """Guarda desglose + PU local de un concepto en las correcciones de sesión."""
-    corr = dict(st.session_state.get("correcciones") or {})
-    actual = dict(corr.get(tok) or {})
-    if lineas:
-        actual["lineas"] = lineas
-    else:
-        actual.pop("lineas", None)
-    if usar_pu:
-        actual["pu_manual"] = round(float(pu), 4)
-    else:
-        actual.pop("pu_manual", None)
-    actual = {k: v for k, v in actual.items() if v is not None}
-    if actual:
-        corr[tok] = actual
-    else:
-        corr.pop(tok, None)
-    st.session_state["correcciones"] = corr
+    st.session_state["correcciones"] = guardar_apu_en_correcciones(
+        st.session_state.get("correcciones"), tok, lineas, usar_pu, pu
+    )
 
 
 def _lineas_desde_editor(df_edit, apu_original, lineas_actuales: dict) -> dict:
-    """Traduce lo editado en la tabla de desglose a {linea: {cantidad, costo}} (B-34).
-
-    Compara contra el APU ORIGINAL (sin overrides previos) para que restaurar
-    un valor al original limpie el override en lugar de conservarlo.
-    """
-    lineas_nuevas: dict[str, dict] = {}
-    insumos = (apu_original or {}).get("insumos") or []
-    for _, fila in df_edit.iterrows():
-        try:
-            i = int(fila["#"])
-        except (TypeError, ValueError):
-            continue
-        base = insumos[i] if 0 <= i < len(insumos) else {}
-        clave_linea = str(i)
-        actual_linea: dict[str, float] = {}
-        cant = fila.get("Cantidad")
-        if cant is not None and not pd.isna(cant):
-            if abs(float(cant) - float(base.get("cantidad", 0) or 0)) > 1e-9:
-                actual_linea["cantidad"] = float(cant)
-        costo = fila.get("Costo unit.")
-        if costo is not None and not pd.isna(costo):
-            if abs(float(costo) - float(base.get("costo", 0) or 0)) > 1e-9:
-                actual_linea["costo"] = float(costo)
-        if actual_linea:
-            lineas_nuevas[clave_linea] = actual_linea
-    return lineas_nuevas
+    """Delegado a `sesion_service.lineas_desde_tabla_apu` (B-40)."""
+    return lineas_desde_tabla_apu(df_edit, apu_original)
 
 
 @st.dialog("🧾 APU del concepto", width="large")
@@ -859,20 +730,21 @@ def dialogo_apu(tok: str, pu_ef: float = 0.0, importe_ef: float = 0.0):
             "**no se envía** a costeo. Se genera un JSON local para revisión."
         )
         if st.button("Generar borrador JSON", key=f"prop_gen_{tok}"):
-            apus_base = cargar_apus(resultados_base, tokens, apu_prov)
-            payload = construir_propuesta(
-                resultados, tokens, correcciones=correcciones, apus=apus_base,
-                proyecto=proyecto, origen="workbench",
+            res_p = generar_borrador_propuesta(
+                resultados=resultados,
+                resultados_base=resultados_base,
+                tokens=tokens,
+                correcciones=correcciones,
+                apu_provider=apu_prov,
+                proyecto=proyecto,
                 presupuesto=st.session_state.get("archivo_nombre", ""),
             )
-            errores = validar_propuesta(payload)
-            if errores:
-                st.error("No se pudo generar: " + " | ".join(errores))
+            if not res_p["ok"]:
+                st.error("No se pudo generar: " + " | ".join(res_p["errores"]))
             else:
-                ruta = exportar_propuesta(payload)
-                st.session_state[f"prop_path_{tok}"] = str(ruta)
-                st.success(f"Borrador generado: `{ruta.name}`")
-                st.json(resumen_propuesta(payload))
+                st.session_state[f"prop_path_{tok}"] = res_p["ruta"]
+                st.success(f"Borrador generado: `{Path(res_p['ruta']).name}`")
+                st.json(res_p["resumen"])
         ruta_prop = st.session_state.get(f"prop_path_{tok}")
         if ruta_prop and Path(ruta_prop).exists():
             st.download_button(
@@ -889,18 +761,6 @@ def dialogo_apu(tok: str, pu_ef: float = 0.0, importe_ef: float = 0.0):
 # ---------------------------------------------------------------------------
 # Integración con Apu (PU_LAB via `apu_headless` CLI local, contrato v1.0)
 # ---------------------------------------------------------------------------
-
-_CAMPOS_COMP_APU = [
-    "tipo", "clave", "id_temporal", "descripcion", "unidad", "modo_cantidad",
-    "cantidad", "rendimiento", "factor_desperdicio", "es_porcentual",
-    "es_estimado", "requiere_revision", "confianza", "nota",
-]
-_TIPOS_COMP_APU = ["material", "mano_obra", "equipo", "herramienta", "auxiliar"]
-_ALCANCES_APU = {
-    "ambiguo": "Ambiguo (asumir suministro + colocación)",
-    "suministro": "Solo suministro",
-    "suministro_colocacion": "Suministro + colocación",
-}
 
 
 def _apu_registro(tok: str) -> dict:
@@ -942,74 +802,6 @@ def _apu_invalidar_cache(codigo: str | None):
     if codigo in cache:
         cache.pop(codigo, None)
         st.session_state["apu_borradores_cache"] = cache
-
-
-def _valor_limpio(v):
-    try:
-        if v is None or pd.isna(v):
-            return None
-    except (TypeError, ValueError):
-        pass
-    if isinstance(v, str):
-        v = v.strip()
-        return v or None
-    return v
-
-
-def _df_componentes_apu(componentes: list[dict]) -> pd.DataFrame:
-    filas = []
-    for comp in componentes or []:
-        fila = {
-            "tipo": comp.get("tipo") or "material",
-            "clave": comp.get("clave") or "",
-            "id_temporal": comp.get("id_temporal") or "",
-            "descripcion": comp.get("descripcion") or "",
-            "unidad": comp.get("unidad") or "",
-            "modo_cantidad": comp.get("modo_cantidad") or "cantidad",
-            "cantidad": comp.get("cantidad"),
-            "rendimiento": comp.get("rendimiento"),
-            "factor_desperdicio": float(comp.get("factor_desperdicio") or 0.0),
-            "es_porcentual": bool(comp.get("es_porcentual")),
-            "es_estimado": bool(comp.get("es_estimado")),
-            "requiere_revision": bool(comp.get("requiere_revision")),
-            "confianza": float(comp.get("confianza") if comp.get("confianza") is not None else 0.8),
-            "nota": comp.get("nota") or "",
-        }
-        filas.append(fila)
-    return pd.DataFrame(filas, columns=_CAMPOS_COMP_APU)
-
-
-def _componentes_desde_df(df_edit: pd.DataFrame, originales: list[dict]) -> list[dict]:
-    salida = []
-    for idx, fila in df_edit.iterrows():
-        base = {}
-        try:
-            i = int(idx)
-            if float(idx) == i and 0 <= i < len(originales):
-                base = dict(originales[i])
-        except (TypeError, ValueError):
-            base = {}
-        comp = dict(base)
-        for campo in _CAMPOS_COMP_APU:
-            valor = fila.get(campo)
-            if campo in ("es_porcentual", "es_estimado", "requiere_revision"):
-                comp[campo] = bool(valor) if not pd.isna(valor) else False
-            elif campo in ("cantidad", "rendimiento", "factor_desperdicio", "confianza"):
-                v = _valor_limpio(valor)
-                comp[campo] = float(v) if v is not None else (0.0 if campo != "confianza" else 0.8)
-            else:
-                comp[campo] = _valor_limpio(valor)
-        comp["tipo"] = comp.get("tipo") or "material"
-        comp["modo_cantidad"] = comp.get("modo_cantidad") or "cantidad"
-        if comp["modo_cantidad"] == "rendimiento":
-            comp["cantidad"] = None
-        else:
-            comp["rendimiento"] = None
-        # Ignorar filas nuevas totalmente vacías del editor.
-        if not base and not (comp.get("descripcion") or comp.get("clave") or comp.get("id_temporal")):
-            continue
-        salida.append(comp)
-    return salida
 
 
 @st.dialog("🧩 Completar con Apu (PU_LAB)", width="large")
@@ -2026,37 +1818,27 @@ with tab_exp:
                  width="stretch"):
         try:
             with st.status("Exportando resultado final...", expanded=True) as status:
-                carpeta_salida.mkdir(parents=True, exist_ok=True)
-                st.write("Construyendo libro con fórmulas...")
-                overrides = overrides_apu(correcciones, resultados, tokens)
-                ruta_xlsx = construir_presupuesto(
-                    ruta_plantilla=str(SCRIPT_DIR / "plantillas" / "machote.xlsx"),
+                st.write("Construyendo libro con fórmulas y generando PDF...")
+                res_exp = exportar_entregables(
+                    ruta_plantilla=SCRIPT_DIR / "plantillas" / "machote.xlsx",
                     proyecto=proyecto,
-                    resultados_matcheo=resultados,
-                    carpeta_salida=str(carpeta_salida),
-                    usar_timestamp=True,
+                    resultados=resultados,
+                    correcciones=correcciones,
+                    tokens=tokens,
+                    carpeta_salida=carpeta_salida,
                     apu_provider=apu_prov,
-                    incluir_revision=True,
-                    validar=True,
-                    recalcular=False,
                     usar_pu_oficial=usar_pu_oficial,
-                    apu_overrides=overrides,
+                    generar_pdf=True,
                 )
-                st.write(f"✓ Excel: {ruta_xlsx}")
-
-                st.write("Generando PDF (Presupuesto + APUs)...")
-                try:
-                    from src.pdf_export import exportar_pdf
-                    ruta_pdf = exportar_pdf(str(ruta_xlsx))
-                    st.write(f"✓ PDF: {ruta_pdf}")
-                except Exception as epdf:
-                    ruta_pdf = None
-                    st.warning(f"No se pudo generar el PDF: {epdf}")
-
+                st.write(f"✓ Excel: {res_exp['xlsx']}")
+                if res_exp["pdf"]:
+                    st.write(f"✓ PDF: {res_exp['pdf']}")
+                elif res_exp["pdf_error"]:
+                    st.warning(f"No se pudo generar el PDF: {res_exp['pdf_error']}")
                 status.update(label="Exportación completa", state="complete")
 
-            st.session_state["export_xlsx"] = str(ruta_xlsx)
-            st.session_state["export_pdf"] = str(ruta_pdf) if ruta_pdf else None
+            st.session_state["export_xlsx"] = res_exp["xlsx"]
+            st.session_state["export_pdf"] = res_exp["pdf"]
         except Exception as e:
             st.error(f"Error al exportar: {e}")
             st.code(traceback.format_exc())
@@ -2095,20 +1877,21 @@ with tab_exp:
         "cuando publique el contrato."
     )
     if st.button("Generar borrador de propuesta", key="gen_propuesta_global"):
-        apus_base = cargar_apus(resultados_base, tokens, apu_prov)
-        payload = construir_propuesta(
-            resultados, tokens, correcciones=correcciones, apus=apus_base,
-            proyecto=proyecto, origen="workbench",
+        res_pg = generar_borrador_propuesta(
+            resultados=resultados,
+            resultados_base=resultados_base,
+            tokens=tokens,
+            correcciones=correcciones,
+            apu_provider=apu_prov,
+            proyecto=proyecto,
             presupuesto=st.session_state.get("archivo_nombre", ""),
         )
-        errores = validar_propuesta(payload)
-        if errores:
-            st.error("No se pudo generar: " + " | ".join(errores))
+        if not res_pg["ok"]:
+            st.error("No se pudo generar: " + " | ".join(res_pg["errores"]))
         else:
-            ruta = exportar_propuesta(payload)
-            st.session_state["propuesta_global_path"] = str(ruta)
-            st.success(f"Borrador generado: `{ruta}`")
-            st.json(resumen_propuesta(payload))
+            st.session_state["propuesta_global_path"] = res_pg["ruta"]
+            st.success(f"Borrador generado: `{res_pg['ruta']}`")
+            st.json(res_pg["resumen"])
     ruta_prop_global = st.session_state.get("propuesta_global_path")
     if ruta_prop_global and Path(ruta_prop_global).exists():
         st.download_button(

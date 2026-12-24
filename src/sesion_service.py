@@ -1,0 +1,517 @@
+"""
+sesion_service.py
+=================
+Capa de servicios UI-agnóstica para el workbench de presupuestación (B-40).
+
+Desacopla la lógica de negocio (análisis, re-comparación, correcciones,
+edición de APU, propuestas locales, exportación Excel+PDF y conversión de
+componentes de `PU_LAB`) de Streamlit (`app.py`), preparando la futura
+migración a PySide6 (Fase 4) o FastAPI sin duplicar reglas de negocio.
+
+Regla: este módulo NO importa `streamlit` ni `PySide6`.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import pandas as pd
+
+from src.apu_db import ProveedorAPU
+from src.constructor import construir_presupuesto
+from src.costeo_client import ClienteCosteo
+from src.lector_entrada import leer_entrada
+from src.local_data import (
+    cargar_aliases,
+    cargar_conceptos,
+    cargar_precios,
+    indice_aliases,
+    indice_conceptos,
+    precios_vigentes,
+)
+from src.matcher import Matcher
+from src.retorno_costeo import (
+    construir_propuesta,
+    exportar_propuesta,
+    resumen_propuesta,
+    validar_propuesta,
+)
+from src.workbench import (
+    aplicar_correcciones,
+    aplicar_lineas_apu,
+    cargar_apus,
+    firma_sesion,
+    overrides_apu,
+    resumen_estados,
+    tabla_presupuesto,
+    tokens_resultados,
+)
+
+CAMPOS_COMP_APU = [
+    "tipo", "clave", "id_temporal", "descripcion", "unidad", "modo_cantidad",
+    "cantidad", "rendimiento", "factor_desperdicio", "es_porcentual",
+    "es_estimado", "requiere_revision", "confianza", "nota",
+]
+TIPOS_COMP_APU = ["material", "mano_obra", "equipo", "herramienta", "auxiliar"]
+ALCANCES_APU = {
+    "ambiguo": "Ambiguo (asumir suministro + colocación)",
+    "suministro": "Solo suministro",
+    "suministro_colocacion": "Suministro + colocación",
+}
+
+
+# ---------------------------------------------------------------------------
+# Matcher + aprendizaje local
+# ---------------------------------------------------------------------------
+
+def crear_matcher_con_locales(cliente) -> Matcher:
+    """Matcher con aliases y conceptos locales vigentes (regla fija B-23)."""
+    return Matcher(
+        cliente=cliente,
+        aliases=indice_aliases(cargar_aliases()),
+        locales=indice_conceptos(cargar_conceptos()),
+    )
+
+
+def correcciones_precios_locales(resultados: list[dict]) -> dict[str, dict]:
+    """Correcciones `pu_manual` para los precios locales vigentes (B-18)."""
+    vigentes = precios_vigentes(cargar_precios())
+    if not vigentes:
+        return {}
+    out: dict[str, dict] = {}
+    for tok, res in zip(tokens_resultados(resultados), resultados):
+        clave = str(res.get("clave_sugerida") or "")
+        if clave in vigentes:
+            out[tok] = {"pu_manual": round(float(vigentes[clave]), 4)}
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Análisis inicial y re-comparación
+# ---------------------------------------------------------------------------
+
+def analizar_entrada(
+    ruta_entrada: str | Path,
+    *,
+    repo_path: Optional[str | Path] = None,
+    cost_client=None,
+    apu_provider=None,
+    usar_ia: bool = False,
+    llm_cliente=None,
+    llm_cfg: Optional[dict] = None,
+    on_paso: Optional[Callable[[str], None]] = None,
+    on_progreso_ia: Optional[Callable[[str, int, int], None]] = None,
+) -> dict[str, Any]:
+    """Ejecuta el flujo completo de análisis sobre un `.xlsx` de entrada.
+
+    No depende de ningún framework de UI; reporta avance opcionalmente vía
+    `on_paso(mensaje)` y `on_progreso_ia(etapa, actual, total)`.
+    """
+    def _paso(msg: str):
+        if on_paso is not None:
+            try:
+                on_paso(msg)
+            except Exception:
+                pass
+
+    _paso("Leyendo archivo de entrada...")
+    conceptos = leer_entrada(str(ruta_entrada))
+    _paso(f"✓ {len(conceptos)} conceptos leídos")
+
+    if cost_client is None:
+        _paso("Ubicando repo de costos PONTEM...")
+        cost_client = ClienteCosteo(repo_path) if repo_path else ClienteCosteo()
+    if not getattr(cost_client, "disponible", True):
+        raise FileNotFoundError(
+            f"No se encontró la fuente de costos (BD canónica costos_canonico.db "
+            f"o catálogo) en `{repo_path}`"
+        )
+    if hasattr(cost_client, "descripcion_contrato"):
+        _paso(f"✓ {cost_client.descripcion_contrato()}")
+
+    if apu_provider is None:
+        _paso("Cargando APUs (BD canónica)...")
+        apu_provider = ProveedorAPU(
+            repo=str(cost_client.repo) if getattr(cost_client, "repo", None) else None
+        )
+        if apu_provider.disponible:
+            n_apus = apu_provider.cargar_indice()
+            stats_prov = apu_provider.stats().get("canonica", {})
+            _paso(
+                f"✓ BD canónica: {n_apus:,} APUs "
+                f"({stats_prov.get('conceptos', 0):,} conceptos)"
+            )
+
+    _paso("Comparando conceptos...")
+    matcher = crear_matcher_con_locales(cost_client)
+    resultados = matcher.emparejar(conceptos)
+    corr_locales = correcciones_precios_locales(resultados)
+
+    ia_stats = None
+    ia_error = None
+    if usar_ia and llm_cliente is not None:
+        pend = sum(1 for r in resultados if r["estado"] in ("dudoso", "sin_match"))
+        if pend:
+            _paso(f"Consultando IA ({pend} pendientes)...")
+            try:
+                from src.llm import CONFIANZA_MIN_IA, aplicar_sugerencias
+
+                ia_stats = {}
+                sugerencias = llm_cliente.resolver(
+                    resultados,
+                    buscar=matcher.candidatos_para_ia,
+                    stats=ia_stats,
+                    on_progreso=on_progreso_ia,
+                )
+                aplicadas = aplicar_sugerencias(
+                    resultados,
+                    cost_client,
+                    sugerencias,
+                    auto_aplicar=(llm_cfg or {}).get("auto_aplicar", True),
+                    confianza_minima=CONFIANZA_MIN_IA,
+                )
+                quedan = sum(1 for r in resultados if r["estado"] in ("dudoso", "sin_match"))
+                ia_stats.update(
+                    sugerencias=len(sugerencias),
+                    aplicadas=int(aplicadas),
+                    no_aplicadas=max(0, len(sugerencias) - int(aplicadas)),
+                    quedan=quedan,
+                )
+                _paso(
+                    f"✓ IA: {ia_stats['pendientes']} pendientes → "
+                    f"{ia_stats['enviados']} enviados → "
+                    f"{len(sugerencias)} sugerencias → "
+                    f"{aplicadas} aplicadas → quedan {quedan}"
+                )
+            except Exception as exc:
+                ia_error = str(exc)
+
+    stats = matcher.stats_matcheo(resultados)
+    return {
+        "conceptos": conceptos,
+        "resultados": resultados,
+        "tokens": tokens_resultados(resultados),
+        "correcciones": corr_locales,
+        "stats": stats,
+        "ia_stats": ia_stats,
+        "ia_error": ia_error,
+        "cost_client": cost_client,
+        "apu_provider": apu_provider,
+        "matcher": matcher,
+    }
+
+
+def analizar_bytes_entrada(
+    contenido_xlsx: bytes,
+    **kwargs,
+) -> dict[str, Any]:
+    """Analiza un `.xlsx` recibido en memoria asegurando limpieza del temporal."""
+    ruta_tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".xlsx") as tmp:
+            tmp.write(contenido_xlsx)
+            ruta_tmp = tmp.name
+        return analizar_entrada(ruta_tmp, **kwargs)
+    finally:
+        if ruta_tmp and os.path.exists(ruta_tmp):
+            try:
+                os.unlink(ruta_tmp)
+            except OSError:
+                pass
+
+
+def recomparar_sesion(
+    conceptos: list[dict],
+    cliente,
+    correcciones_actuales: Optional[dict] = None,
+) -> dict[str, Any]:
+    """Re-ejecuta el matcher con la regla fija conservando correcciones vigentes."""
+    matcher = crear_matcher_con_locales(cliente)
+    nuevos = matcher.emparejar(conceptos)
+    tokens = tokens_resultados(nuevos)
+    corr_locales = correcciones_precios_locales(nuevos)
+    corr_actual = dict(correcciones_actuales or {})
+    for tok, corr in corr_locales.items():
+        corr_actual.setdefault(tok, corr)
+    return {
+        "matcher": matcher,
+        "resultados": nuevos,
+        "tokens": tokens,
+        "correcciones": corr_actual,
+        "stats": matcher.stats_matcheo(nuevos),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Estado derivado y edición de correcciones / APU
+# ---------------------------------------------------------------------------
+
+def calcular_estado_sesion(
+    resultados_base: list[dict],
+    correcciones: Optional[dict],
+    tokens: list[str],
+    *,
+    cost_client=None,
+    apu_provider=None,
+    proyecto: Optional[dict] = None,
+    usar_pu_oficial: bool = False,
+) -> dict[str, Any]:
+    """Calcula en una pasada todos los derivados que consumen las vistas."""
+    corr = correcciones or {}
+    resultados = aplicar_correcciones(
+        resultados_base, corr, tokens,
+        cliente=cost_client, apu_provider=apu_provider,
+    )
+    apus_originales = cargar_apus(resultados, tokens, apu_provider)
+    apus = {
+        tok: aplicar_lineas_apu(apu, (corr.get(tok) or {}).get("lineas"))
+        for tok, apu in apus_originales.items()
+    }
+    resumen = resumen_estados(resultados)
+    df_pres, totales = tabla_presupuesto(
+        resultados, tokens, proyecto=proyecto, apus=apus,
+        usar_pu_oficial=usar_pu_oficial,
+    )
+    firma = firma_sesion(resultados_base, corr, proyecto, usar_pu_oficial)
+    return {
+        "resultados": resultados,
+        "apus_originales": apus_originales,
+        "apus": apus,
+        "resumen": resumen,
+        "df_pres": df_pres,
+        "totales": totales,
+        "firma": firma,
+    }
+
+
+def actualizar_correccion(
+    correcciones: Optional[dict], tok: str, **cambios
+) -> dict:
+    """Devuelve una copia de `correcciones` con los cambios aplicados al token."""
+    corr = dict(correcciones or {})
+    actual = dict(corr.get(tok) or {})
+    for k, v in cambios.items():
+        if v is None:
+            actual.pop(k, None)
+        else:
+            actual[k] = v
+    if actual:
+        corr[tok] = actual
+    else:
+        corr.pop(tok, None)
+    return corr
+
+
+def guardar_apu_en_correcciones(
+    correcciones: Optional[dict],
+    tok: str,
+    lineas: dict,
+    usar_pu: bool,
+    pu: float,
+) -> dict:
+    """Actualiza overrides de líneas y PU local de un concepto (inmutable)."""
+    corr = dict(correcciones or {})
+    actual = dict(corr.get(tok) or {})
+    if lineas:
+        actual["lineas"] = lineas
+    else:
+        actual.pop("lineas", None)
+    if usar_pu:
+        actual["pu_manual"] = round(float(pu), 4)
+    else:
+        actual.pop("pu_manual", None)
+    actual = {k: v for k, v in actual.items() if v is not None}
+    if actual:
+        corr[tok] = actual
+    else:
+        corr.pop(tok, None)
+    return corr
+
+
+def lineas_desde_tabla_apu(
+    df_edit: pd.DataFrame, apu_original: Optional[dict]
+) -> dict[str, dict]:
+    """Traduce una tabla editada de desglose a `{idx: {cantidad, costo}}`.
+
+    Compara contra el APU original (sin overrides) para que revertir al valor
+    base limpie el override automáticamente.
+    """
+    lineas_nuevas: dict[str, dict] = {}
+    insumos = (apu_original or {}).get("insumos") or []
+    for _, fila in df_edit.iterrows():
+        try:
+            i = int(fila["#"])
+        except (TypeError, ValueError):
+            continue
+        base = insumos[i] if 0 <= i < len(insumos) else {}
+        clave_linea = str(i)
+        actual_linea: dict[str, float] = {}
+        cant = fila.get("Cantidad")
+        if cant is not None and not pd.isna(cant):
+            if abs(float(cant) - float(base.get("cantidad", 0) or 0)) > 1e-9:
+                actual_linea["cantidad"] = float(cant)
+        costo = fila.get("Costo unit.")
+        if costo is not None and not pd.isna(costo):
+            if abs(float(costo) - float(base.get("costo", 0) or 0)) > 1e-9:
+                actual_linea["costo"] = float(costo)
+        if actual_linea:
+            lineas_nuevas[clave_linea] = actual_linea
+    return lineas_nuevas
+
+
+# ---------------------------------------------------------------------------
+# Exportación final y propuestas locales
+# ---------------------------------------------------------------------------
+
+def exportar_entregables(
+    *,
+    ruta_plantilla: str | Path,
+    proyecto: dict,
+    resultados: list[dict],
+    correcciones: Optional[dict],
+    tokens: list[str],
+    carpeta_salida: str | Path,
+    apu_provider=None,
+    usar_pu_oficial: bool = False,
+    generar_pdf: bool = True,
+) -> dict[str, Any]:
+    """Genera el Excel vivo y (opcionalmente) el PDF entregable al cliente."""
+    carpeta = Path(carpeta_salida)
+    carpeta.mkdir(parents=True, exist_ok=True)
+    overrides = overrides_apu(correcciones, resultados, tokens)
+    ruta_xlsx = construir_presupuesto(
+        ruta_plantilla=str(ruta_plantilla),
+        proyecto=proyecto,
+        resultados_matcheo=resultados,
+        carpeta_salida=str(carpeta),
+        usar_timestamp=True,
+        apu_provider=apu_provider,
+        incluir_revision=True,
+        validar=True,
+        recalcular=False,
+        usar_pu_oficial=usar_pu_oficial,
+        apu_overrides=overrides,
+    )
+    ruta_pdf = None
+    pdf_error = None
+    if generar_pdf:
+        try:
+            from src.pdf_export import exportar_pdf
+            ruta_pdf = exportar_pdf(str(ruta_xlsx))
+        except Exception as exc:
+            pdf_error = str(exc)
+    return {
+        "xlsx": str(ruta_xlsx),
+        "pdf": str(ruta_pdf) if ruta_pdf else None,
+        "pdf_error": pdf_error,
+    }
+
+
+def generar_borrador_propuesta(
+    *,
+    resultados: list[dict],
+    resultados_base: list[dict],
+    tokens: list[str],
+    correcciones: Optional[dict],
+    apu_provider,
+    proyecto: dict,
+    presupuesto: str = "",
+    origen: str = "workbench",
+    carpeta: Optional[str | Path] = None,
+) -> dict[str, Any]:
+    """Construye, valida y guarda el JSON de propuesta local (nunca escribe BD)."""
+    apus_base = cargar_apus(resultados_base, tokens, apu_provider)
+    payload = construir_propuesta(
+        resultados,
+        tokens,
+        correcciones=correcciones,
+        apus=apus_base,
+        proyecto=proyecto,
+        origen=origen,
+        presupuesto=presupuesto,
+    )
+    errores = validar_propuesta(payload)
+    if errores:
+        return {"ok": False, "errores": errores, "ruta": None, "resumen": None}
+    ruta = exportar_propuesta(payload, carpeta=carpeta)
+    return {
+        "ok": True,
+        "errores": [],
+        "ruta": str(ruta),
+        "resumen": resumen_propuesta(payload),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Helpers tabulares para matriz de Apu (`PU_LAB`)
+# ---------------------------------------------------------------------------
+
+def _valor_limpio(v):
+    try:
+        if v is None or pd.isna(v):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, str):
+        v = v.strip()
+        return v or None
+    return v
+
+
+def df_componentes_apu(componentes: list[dict]) -> pd.DataFrame:
+    """Convierte componentes de un borrador `PU_LAB` a DataFrame tabular."""
+    filas = []
+    for comp in componentes or []:
+        filas.append({
+            "tipo": comp.get("tipo") or "material",
+            "clave": comp.get("clave") or "",
+            "id_temporal": comp.get("id_temporal") or "",
+            "descripcion": comp.get("descripcion") or "",
+            "unidad": comp.get("unidad") or "",
+            "modo_cantidad": comp.get("modo_cantidad") or "cantidad",
+            "cantidad": comp.get("cantidad"),
+            "rendimiento": comp.get("rendimiento"),
+            "factor_desperdicio": float(comp.get("factor_desperdicio") or 0.0),
+            "es_porcentual": bool(comp.get("es_porcentual")),
+            "es_estimado": bool(comp.get("es_estimado")),
+            "requiere_revision": bool(comp.get("requiere_revision")),
+            "confianza": float(comp.get("confianza") if comp.get("confianza") is not None else 0.8),
+            "nota": comp.get("nota") or "",
+        })
+    return pd.DataFrame(filas, columns=CAMPOS_COMP_APU)
+
+
+def componentes_desde_df(df_edit: pd.DataFrame, originales: list[dict]) -> list[dict]:
+    """Convierte el DataFrame editado de vuelta al formato de `apu_headless`."""
+    salida = []
+    for idx, fila in df_edit.iterrows():
+        base = {}
+        try:
+            i = int(idx)
+            if float(idx) == i and 0 <= i < len(originales):
+                base = dict(originales[i])
+        except (TypeError, ValueError):
+            base = {}
+        comp = dict(base)
+        for campo in CAMPOS_COMP_APU:
+            valor = fila.get(campo)
+            if campo in ("es_porcentual", "es_estimado", "requiere_revision"):
+                comp[campo] = bool(valor) if not pd.isna(valor) else False
+            elif campo in ("cantidad", "rendimiento", "factor_desperdicio", "confianza"):
+                v = _valor_limpio(valor)
+                comp[campo] = float(v) if v is not None else (0.0 if campo != "confianza" else 0.8)
+            else:
+                comp[campo] = _valor_limpio(valor)
+        comp["tipo"] = comp.get("tipo") or "material"
+        comp["modo_cantidad"] = comp.get("modo_cantidad") or "cantidad"
+        if comp["modo_cantidad"] == "rendimiento":
+            comp["cantidad"] = None
+        else:
+            comp["rendimiento"] = None
+        if not base and not (comp.get("descripcion") or comp.get("clave") or comp.get("id_temporal")):
+            continue
+        salida.append(comp)
+    return salida

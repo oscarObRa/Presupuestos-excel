@@ -152,6 +152,7 @@ Presupuestos-excel/
 │  ├─ apu_source.py          # Fallback: APUs desde las matrices .xlsx (no contractual)
 │  ├─ constructor.py         # Construye el .xlsx (Presupuesto, APU, Portada...)
 │  ├─ workbench.py           # Sesión de revisión: correcciones + vista previa del libro
+│  ├─ sesion_service.py      # Capa de servicios UI-agnóstica (análisis, IA, exportación)
 │  ├─ local_data.py          # Aprendizaje local (aliases, conceptos y precios locales)
 │  ├─ retorno_costeo.py      # Propuestas JSON hacia la base general (borrador local)
 │  ├─ validador.py           # Validación de integridad del libro generado

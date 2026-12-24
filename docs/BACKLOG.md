@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-24 (P0 y P1 cerrados: B-28..B-39 HECHOS)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-24 (B-27 y B-40 cerrados; P0/P1/P2 del repo al día)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -70,7 +70,7 @@ la especificación funcional o aquí, no existe.
 | B-24 | **Procedencia de los costos de referencia (¿vienen de costeo?)** | `HECHO (verificado)` | todo el precio sale de costeo; 3 excepciones documentadas; ver §3 |
 | B-25 | **Modelo vivo: la BD canónica es la única fuente (sin snapshots)** | `HECHO` | implementado 2026-12-04; `PONTEM_COSTOS_DB` de usuario; catálogo+APUs de la BD viva; ver §3 |
 | B-26 | **Dimensiones como números (equivalencias m/cm/mm/pulg), no como texto** | `HECHO` | implementado 2026-12-04; `src/especificacion.py`; dimensión distinta no confirma; ver §3 |
-| B-27 | **Nomenclatura de proyecto (`ZA.01`, `V-01`) como etiqueta, no como contenido** | `PENDIENTE` | diseño acordado 2026-12-04; falta implementar; ver §3 |
+| B-27 | **Nomenclatura de proyecto (`ZA.01`, `V-01`) como etiqueta, no como contenido** | `HECHO` | implementado 2026-12-24; `especificacion.py` + `matcher.py` + alias por spec; tests en verde; ver §3 |
 | B-28 | **[P0] Doble cobro de Indirectos/Utilidad y Financiamiento ignorado** | `HECHO` | implementado 2026-12-24; APU integra CD+Ind+Fin+Util; Presupuesto suma+IVA; ver §3 |
 | B-29 | **[P0] Excluir `Revision`/`Explosion` del PDF y agregar `CoInitialize` COM** | `HECHO` | implementado 2026-12-24; `pdf_export.py` + `validador.py`; tests en verde; ver §3 |
 | B-30 | **[P0] Reparar `Portada`: claves de `proyecto`, hardcodes ICEL y cláusula IVA** | `HECHO` | implementado 2026-12-24; datos reales + `VisualDNA` + cláusula 2.3; ver §3 |
@@ -83,7 +83,7 @@ la especificación funcional o aquí, no existe.
 | B-37 | **[P1] Corregir bugs de `src/matcher.py` (alcance en stopwords, `SACO`, unidad)** | `HECHO` | implementado 2026-12-24; alcance preservado, `SACO`/`SACOS`, filtro unidad; tests en verde; ver §3 |
 | B-38 | **[P1] Sanitizar inyección de fórmulas Excel en textos libres** | `HECHO` | implementado 2026-12-24; `sanitizar_texto_excel` en `estilos.py`/`constructor.py`; tests en verde; ver §3 |
 | B-39 | **[P1] Alinear README/CLI/CI y crear `.env.example` + `AGENTS.md`** | `HECHO` | implementado 2026-12-24; `.env.example`, `AGENTS.md`, `README.md`, `presupuestar.py`, `ci.yml`; ver §3 |
-| B-40 | **[P2] Desacoplar `app.py` a capa de servicios antes de migrar a PySide6** | `PENDIENTE` | auditoría 2026-12-24; no migrar antes de Fase 2/3 y P0/P1; ver §3 |
+| B-40 | **[P2] Desacoplar `app.py` a capa de servicios antes de migrar a PySide6** | `HECHO` | implementado 2026-12-24; `src/sesion_service.py` + `test_sesion_service.py` + `app.py` delgado; ver §3 |
 
 ---
 
@@ -880,7 +880,7 @@ idéntico. Suites completas en verde.
 
 ---
 
-### B-27 · Nomenclatura de proyecto como etiqueta — `PENDIENTE`
+### B-27 · Nomenclatura de proyecto como etiqueta — `HECHO`
 
 **Decisión de diseño (2026-12-04).** Códigos como `ZA.01`, `ZA-01`, `V01`,
 `V-01` son **nomenclatura del proyecto**: no identifican el concepto, la
@@ -903,7 +903,13 @@ Reglas acordadas:
 Casos de prueba definidos: `ZA.01`/`ZA-01`/`ZA01`, `V-01`/`V01`, spec igual con
 código distinto y spec distinta con código igual.
 
-**Estado:** solo diseño; **no implementado**.
+**Estado:** implementado y verificado (2026-12-24). `src/especificacion.py`
+agrega `normalizar_codigo`, `extraer_codigos`, `limpiar_codigos` y
+`clasificar_tokens`; `src/matcher.py` ejecuta doble pasada (completo y sin
+códigos) con desempate por código del input (o preferente a 74 si hay empate
+ambiguo); `src/local_data.py::clave_alias` indexa aliases por especificación
+sin nomenclatura (con respaldo a texto completo). Tests en
+`tests/test_matcher.py` y `tests/test_local_data.py` en verde.
 
 ---
 
@@ -1170,7 +1176,7 @@ las celdas de texto no-fórmula.
 
 ---
 
-### B-40 · [P2] Desacoplar `app.py` a capa de servicios antes de migrar a PySide6 — `PENDIENTE`
+### B-40 · [P2] Desacoplar `app.py` a capa de servicios antes de migrar a PySide6 — `HECHO`
 
 **Decisión de auditoría (2026-12-24).** **No conviene migrar a PySide6 todavía**
 mientras falten los arreglos P0/P1 del core y la definición del contrato de

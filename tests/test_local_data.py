@@ -177,6 +177,24 @@ def test_alias_no_cambia_unidad(tmp):
           f"avisa del conflicto de unidad: {r.get('aviso')}")
 
 
+def test_alias_por_especificacion_b27(tmp):
+    print("\n8. B-27: alias por especificación (ZA.01 aprendido cae en ZA.08)")
+    archivo = Path(tmp) / "aliases_b27.json"
+    guardar_alias("Zapata ZA.01 concreto f'c=250 de 1.80x1.80x0.20", "M3",
+                  "CAT-006", ruta=archivo)
+    store = cargar_aliases(archivo)
+    reg = resolver_alias(store, "Zapata ZA.08 concreto f'c=250 de 1.80x1.80x0.20", "M3")
+    check(reg is not None and reg["clave"] == "CAT-006",
+          f"ZA.08 resuelve el alias aprendido de ZA.01: {reg}")
+    m = matcher_de_prueba(umbral=75, piso=35, aliases=indice_aliases(store))
+    r = m.emparejar([{
+        "id": "Z8", "unidad": "M3", "cantidad": 2,
+        "concepto": "Zapata ZA-08 concreto f'c=250 de 1.80x1.80x0.20",
+    }])[0]
+    check(r["metodo"] == "alias" and r["clave_sugerida"] == "CAT-006",
+          f"Matcher aplica alias por especificación en ZA-08: {r['metodo']} -> {r['clave_sugerida']}")
+
+
 def main():
     print("=== PRUEBAS DE APRENDIZAJE LOCAL (B-18) ===")
     with tempfile.TemporaryDirectory() as tmp:
@@ -187,6 +205,7 @@ def main():
         test_matcher_usa_alias(tmp)
         test_matcher_usa_concepto_local(tmp)
         test_alias_no_cambia_unidad(tmp)
+        test_alias_por_especificacion_b27(tmp)
 
     print("\n" + "=" * 50)
     if FALLOS:

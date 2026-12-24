@@ -29,7 +29,9 @@ from src.costeo_client import ClienteCosteo
 from src.especificacion import (
     comparar_dimensiones,
     describir as describir_dimensiones,
+    extraer_codigos,
     extraer_dimensiones,
+    limpiar_codigos,
     limpiar_dimensiones,
 )
 from src.normalizacion import canonicalizar_texto, expandir_consulta_determinista
@@ -133,11 +135,14 @@ class Matcher:
         self._aliases = dict(aliases or {})
         self._locales = dict(locales or {})
 
-        # Dimensiones: se comparan como NÚMEROS (con equivalencias de unidad),
-        # no como texto. Se excluyen del score de palabras para que `1.80` no
-        # contamine con `1 80`.
+        # Dimensiones y nomenclatura de proyecto (B-26, B-27):
+        # - Dimensiones: se comparan como números, no como texto.
+        # - Códigos de plano (ZA.01, V-01): etiqueta, no contenido de cobertura.
         self._tdims: list[list] = []
         self._tsin: list[str] = []
+        self._tcodigos: list[list[str]] = []
+        self._tsin_cod: list[str] = []
+        self._tset_sin_cod: list[set] = []
 
         # Pre-cargar todos los conceptos del catálogo para scoring IDF
         self._conceptos = cliente.todos()
@@ -155,8 +160,13 @@ class Matcher:
         for i, c in enumerate(self._conceptos):
             desc_c = c.get("descripcion")
             sin_dim = limpiar_dimensiones(desc_c)
+            cods_c = extraer_codigos(desc_c)
+            sin_dim_cod = limpiar_codigos(sin_dim)
             self._tdims.append(extraer_dimensiones(desc_c))
             self._tsin.append(normalizar(sin_dim))
+            self._tcodigos.append(cods_c)
+            self._tsin_cod.append(normalizar(sin_dim_cod))
+            self._tset_sin_cod.append(set(tokens(sin_dim_cod)))
             tk = tokens(sin_dim)
             tset = set(tk)
             tstr = " ".join(sorted(tset))
@@ -204,20 +214,27 @@ class Matcher:
         }
 
         desc_norm = normalizar(desc_entrada)
-        # Para PUNTUAR se excluyen las dimensiones: se comparan como números
-        # (con equivalencias m/cm/mm/pulg), no como texto (`1.80` no es `1 80`).
+        # Para PUNTUAR se excluyen las dimensiones (B-26) y se prepara una
+        # segunda pasada sin nomenclatura de proyecto (B-27: ZA.01, V-01).
         desc_sin_dim = limpiar_dimensiones(desc_entrada)
         desc_norm_scoring = normalizar(desc_sin_dim)
+        codigos_entrada = extraer_codigos(desc_entrada)
+        desc_sin_cod = limpiar_codigos(desc_entrada)
+        desc_sin_dim_cod = limpiar_codigos(desc_sin_dim)
+        desc_norm_sin_cod = normalizar(desc_sin_dim_cod)
         dims_entrada = extraer_dimensiones(desc_entrada)
         q_uni = normalizar_unidad(unidad_entrada)
         q_tokens = tokens(desc_sin_dim)
         q_set = set(q_tokens)
+        q_set_sin_cod = set(tokens(desc_sin_dim_cod))
         q_str = " ".join(sorted(q_set))
 
-        # 0. Alias local (B-18): aprendizaje explícito texto+unidad -> clave.
-        #    Manda sobre exacto/fuzzy/IA porque es una decisión del usuario.
+        # 0. Alias local (B-18 / B-27): aprendizaje explícito por especificación
+        #    (sin código de plano) + unidad, con respaldo a texto completo.
         aviso = ""
-        alias = self._aliases.get(f"{desc_norm}||{q_uni}")
+        desc_spec_norm = normalizar(desc_sin_cod) or desc_norm
+        alias = (self._aliases.get(f"{desc_spec_norm}||{q_uni}")
+                 or self._aliases.get(f"{desc_norm}||{q_uni}"))
         if alias:
             clave_alias = str(alias.get("clave") or "")
             if clave_alias.upper().startswith("LOCAL-"):
@@ -335,7 +352,27 @@ class Matcher:
         for _, _, idx in resultados_fuzzy:
             candidatos_idx.add(idx)
 
-        # Evaluar cada candidato
+        # Evaluar cada candidato (B-27: dos pasadas — completo y sin códigos)
+        def _puntuar_pasada(q_s: set, q_n: str, c_s: set, c_n: str) -> tuple[float, float]:
+            def _en_cand(t: str) -> bool:
+                return (t in c_s
+                        or any(x.startswith(t) for x in c_s)
+                        or any(t.startswith(x) for x in c_s if len(x) >= 3))
+
+            tokens_info = [t for t in q_s if not t.isdigit()]
+            hay = sum(1 for t in tokens_info if _en_cand(t))
+            cov = hay / len(tokens_info) if tokens_info else 0
+            sc = min(
+                fuzz.token_set_ratio(c_n, q_n),
+                fuzz.token_sort_ratio(c_n, q_n) + 12,
+            )
+            comb = 0.6 * sc + 0.4 * cov * 100
+            if hay < 2:
+                comb = min(comb, self.piso)
+            bonus = 8 if any(self._idf.get(t, 0) >= self._idf_mediana for t in q_s & c_s) else 0
+            return min(100.0, comb + bonus), sc
+
+        set_cod_ent = set(codigos_entrada)
         candidatos = []
         for idx in candidatos_idx:
             c = self._conceptos[idx]
@@ -343,45 +380,26 @@ class Matcher:
             if self._unidad[idx] != normalizar_unidad(unidad_entrada):
                 continue
 
-            tset = self._tset[idx]
-
-            def _en_candidato(t: str) -> bool:
-                # Token presente por igualdad o prefijo (singular/plural y
-                # variantes morfológicas simples). Se descartó la contención
-                # bidireccional ('t in x or x in t'): hacía pasar cualquier
-                # fragmento como coincidencia (p.ej. '12' dentro de '120').
-                return (t in tset
-                        or any(x.startswith(t) for x in tset)
-                        or any(t.startswith(x) for x in tset if len(x) >= 3))
-
-            # La cobertura cuenta solo tokens con contenido discriminante: los
-            # dígitos puros son dimensiones (12, 20, 40...) y no deben cubrir
-            # ni consumir cobertura por sí solos.
-            tokens_info = [t for t in q_set if not t.isdigit()]
-
-            # Cobertura EXACTA/prefijo de la entrada por el candidato
-            hay = sum(1 for t in tokens_info if _en_candidato(t))
-            cov = hay / len(tokens_info) if tokens_info else 0
-
-            # token_set_ratio otorga ~100 cuando el candidato es SUBCONJUNTO de
-            # tokens de la entrada (p.ej. descripción-cápsula '12"Ø.' dentro de
-            # una entrada de 30 tokens) y dispara confirmados absurdos.
-            # Se toma min(token_set, token_sort + 12): tolera orden distinto y
-            # detalle extra en la entrada, pero castiga el desbalance real.
-            cand_norm = self._tsin[idx]
-            sc = min(
-                fuzz.token_set_ratio(cand_norm, desc_norm_scoring),
-                fuzz.token_sort_ratio(cand_norm, desc_norm_scoring) + 12,
+            comb_full, sc_full = _puntuar_pasada(
+                q_set, desc_norm_scoring, self._tset[idx], self._tsin[idx]
             )
-            comb = 0.6 * sc + 0.4 * cov * 100
+            cods_cand = self._tcodigos[idx]
+            tiene_cod = bool(codigos_entrada or cods_cand)
+            if tiene_cod and q_set_sin_cod and self._tset_sin_cod[idx]:
+                comb_sin, sc_sin = _puntuar_pasada(
+                    q_set_sin_cod, desc_norm_sin_cod,
+                    self._tset_sin_cod[idx], self._tsin_cod[idx],
+                )
+            else:
+                comb_sin, sc_sin = comb_full, sc_full
 
-            # Un candidato debe compartir al menos 2 tokens con contenido para
-            # poder confirmar; con menos queda como máximo 'dudoso' (piso).
-            if hay < 2:
-                comb = min(comb, self.piso)
-
-            bonus = 8 if any(self._idf.get(t, 0) >= self._idf_mediana for t in q_set & tset) else 0
-            comb = min(100, comb + bonus)
+            # B-27: el código es etiqueta, no contenido; tomar el mayor de ambas pasadas.
+            if comb_sin > comb_full:
+                comb, sc = comb_sin, sc_sin
+                ignoro_nom = True
+            else:
+                comb, sc = comb_full, sc_full
+                ignoro_nom = bool(set_cod_ent and cods_cand and not (set_cod_ent & set(cods_cand)))
 
             # Dimensiones: numéricas, con equivalencias de unidad.
             #   iguales   -> bonus (misma medida aunque cambie el formato)
@@ -392,16 +410,43 @@ class Matcher:
             elif veredicto == "iguales":
                 comb = min(100, comb + 10)
 
-            candidatos.append((comb, sc, idx, veredicto))
+            cod_coincide = bool(set_cod_ent and (set_cod_ent & set(cods_cand)))
+            candidatos.append((comb, sc, idx, veredicto, cod_coincide, ignoro_nom))
 
         if not candidatos:
             return {**base, "clave_sugerida": "", "descripcion_sugerida": "",
-                    "score": 0, "metodo": "sin_match", "estado": "sin_match",
-                    "pu_sugerido": 0, "candidatos": [], "aviso": aviso}
+                    "unidad_sugerida": "", "score": 0, "metodo": "sin_match",
+                    "estado": "sin_match", "pu_sugerido": 0, "candidatos": [],
+                    "aviso": aviso}
 
-        candidatos.sort(reverse=True, key=lambda x: x[0])
-        mejor_score, _, idx_best, ver_best = candidatos[0]
+        # B-27 desempate: a igual especificación (dentro de 2 pts), el código
+        # del input decide.
+        max_comb = max(x[0] for x in candidatos)
+        candidatos.sort(
+            reverse=True,
+            key=lambda x: (
+                x[4] if (max_comb - x[0] <= 2.0) else False,
+                x[0],
+            ),
+        )
+        mejor_score, _, idx_best, ver_best, cod_best, ignoro_best = candidatos[0]
         best = self._conceptos[idx_best]
+
+        # B-27: si hay varios candidatos con la misma spec y distinto código, y
+        # NINGUNO coincide con el código del input, queda preferente (no confirmado
+        # a ciegas).
+        empatados_cod = [
+            x for x in candidatos
+            if (max_comb - x[0] <= 2.0) and self._tcodigos[x[2]]
+        ]
+        codigos_empatados = {tuple(self._tcodigos[x[2]]) for x in empatados_cod}
+        desempate_ambiguo = (
+            bool(set_cod_ent)
+            and len(codigos_empatados) >= 2
+            and not any(x[4] for x in empatados_cod)
+        )
+        if desempate_ambiguo and mejor_score >= self.umbral:
+            mejor_score = float(self.umbral - 1)
 
         if mejor_score >= self.umbral:
             estado = "confirmado"
@@ -414,10 +459,15 @@ class Matcher:
             aviso = (f"{aviso} Las dimensiones no coinciden: entrada "
                      f"{describir_dimensiones(dims_entrada)} vs candidato "
                      f"{describir_dimensiones(self._tdims[idx_best])}.").strip()
+        if desempate_ambiguo:
+            aviso = (f"{aviso} Varios conceptos tienen la misma especificación "
+                     f"con distinta nomenclatura; queda preferente para revisión.").strip()
+        elif ignoro_best and estado in ("confirmado", "dudoso"):
+            aviso = (f"{aviso} Coincide ignorando la nomenclatura.").strip()
 
         # Candidatos top-5 para revisión
         top_candidatos = []
-        for comb, sc, idx, ver in candidatos[:5]:
+        for comb, sc, idx, ver, _, _ in candidatos[:5]:
             c = self._conceptos[idx]
             top_candidatos.append({
                 "clave": c.get("clave", ""),

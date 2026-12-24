@@ -158,3 +158,160 @@ def describir(grupos) -> str:
         else:
             partes.append(f"{orig:g}")
     return " x ".join(partes)
+
+
+# =============================================================================
+# B-27: Nomenclatura de proyecto como etiqueta (ZA.01, ZA-01, ZA01, V-01, V01)
+# =============================================================================
+
+# Prefijos técnicos o palabras comunes que NO son nomenclatura de proyecto.
+_PREFIJOS_NO_CODIGO = {
+    # Unidades y dimensiones
+    "m", "mt", "mts", "cm", "mm", "km", "ml", "kg", "gr", "lt", "lts",
+    "pza", "pzas", "ton", "lote", "jor", "hr", "hrs", "min", "seg",
+    # Especificaciones de concreto / acero / refuerzo / materiales
+    "fc", "fy", "no", "num", "nro", "cal", "awg", "cat", "thw", "thhw",
+    "pvc", "cpvc", "abs", "hdpe", "led", "ip", "mr", "gu", "astm",
+    "nom", "iso", "din", "sae", "psi", "kva", "kw", "hp", "amp", "hz",
+    "btu", "cfm", "lps", "gpm", "nema", "hss", "ipr", "ptr", "a", "r",
+    "t", "w", "f",
+    # Referencias editoriales / preposiciones cortas
+    "fig", "art", "cap", "sec", "inc", "pag", "rev", "ed", "ver",
+    "de", "en", "con", "por", "para", "del", "al", "el", "la", "los",
+    "las", "un", "una", "y", "o", "x", "c", "tipo", "grado", "clase",
+    "serie", "nivel", "eje", "hasta", "cada", "paso",
+}
+
+# Prefijos permitidos con separador explícito (p. ej. A-01, C-01, T-02 sí son
+# códigos de plano, aunque A36 o T8 sin separador sean especificaciones).
+_PREFIJOS_NO_CODIGO_SEP = {
+    "no", "num", "nro", "cal", "fig", "art", "cap", "sec", "inc",
+    "pag", "rev", "ed", "ver", "fc", "fy", "m", "cm", "mm", "km",
+    "mt", "mts", "ml", "kg", "lt", "ip", "cat", "thw", "awg", "astm",
+    "nom", "iso", "din", "sae", "nema", "pvc", "cpvc",
+}
+
+_UNIDADES_DESPUES = (
+    r"(?:mm2|cm2|m2|m3|mm|cm|mts|mt|m|kg|gr|lt|lts|pza|pzas|ton|"
+    r"pulgadas?|pulg|plg|in|pies|pie|ft|kv|kva|kw|w|v|amp|hz|cal|psi)\b"
+)
+
+# 1) Con separador explícito '.' o '-': ZA.01, ZA-01, V-01, C-1, TR-02A
+_RE_COD_SEP = re.compile(
+    r"(?<![\w/])([A-Za-z]{1,4})[.\-](\d{1,3})([A-Za-z]?)(?![\w.])"
+)
+
+# 2) Pegado sin separador: ZA01, TR02 (2+ letras + 1-3 dígitos) o V01, C02 (1 letra + 2-3 dígitos)
+_RE_COD_PEGADO = re.compile(
+    r"(?<![\w/])([A-Za-z]{2,4})(\d{1,3})(?![\w.,/x×*])|"
+    r"(?<![\w/])([A-Za-z])(\d{2,3})(?![\w.,/x×*])"
+)
+
+# 3) Separado por espacio: ZA 01, V 01 (solo mayúsculas + 2-3 dígitos, no seguido de unidad)
+_RE_COD_ESPACIO = re.compile(
+    rf"(?<![\w/])([A-Z]{{1,3}})\s+(\d{{2,3}})(?![\w.,/%x×*])(?!\s*{_UNIDADES_DESPUES})",
+)
+
+_RE_RESISTENCIA = re.compile(
+    r"\b(?:f\s*['´’]?\s*c|fy)\s*=?\s*\d+(?:[.,]\d+)?(?:\s*kg\s*/\s*cm2?)?\b",
+    re.IGNORECASE,
+)
+_RE_REFUERZO = re.compile(
+    r"\b(?:varillas?|armex|estribos?|malla)\b|\b(?:no\.?\s*\d+|#\s*\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def normalizar_codigo(prefijo: str, numero: str, sufijo: str = "") -> str:
+    """Homologa el formato de un código de plano: ZA.01 / ZA-01 / ZA 01 -> ZA01."""
+    p = str(prefijo or "").strip().upper()
+    n = int(str(numero or "0"))
+    s = str(sufijo or "").strip().upper()
+    digs = f"{n:02d}" if n < 100 else str(n)
+    return f"{p}{digs}{s}"
+
+
+def _spans_codigos(texto: str) -> list[tuple[int, int, str]]:
+    """Localiza (inicio, fin, codigo_normalizado) sin solapamientos."""
+    txt = str(texto or "")
+    if not txt:
+        return []
+    encontrados: list[tuple[int, int, str]] = []
+
+    def _solapa(ini: int, fin: int) -> bool:
+        return any(not (fin <= a or ini >= b) for a, b, _ in encontrados)
+
+    # 1) Con separador explícito
+    for m in _RE_COD_SEP.finditer(txt):
+        pref, num, suf = m.group(1), m.group(2), m.group(3) or ""
+        if pref.lower() in _PREFIJOS_NO_CODIGO_SEP:
+            continue
+        # Evitar coincidir con resistencia tipo fc-250 o diámetro
+        if not _solapa(m.start(), m.end()):
+            encontrados.append((m.start(), m.end(), normalizar_codigo(pref, num, suf)))
+
+    # 2) Pegado sin separador
+    for m in _RE_COD_PEGADO.finditer(txt):
+        if m.group(1) is not None:
+            pref, num = m.group(1), m.group(2)
+        else:
+            pref, num = m.group(3), m.group(4)
+        if pref.lower() in _PREFIJOS_NO_CODIGO:
+            continue
+        if not _solapa(m.start(), m.end()):
+            encontrados.append((m.start(), m.end(), normalizar_codigo(pref, num)))
+
+    # 3) Separado por espacio (ej. "ZA 01")
+    for m in _RE_COD_ESPACIO.finditer(txt):
+        pref, num = m.group(1), m.group(2)
+        if pref.lower() in _PREFIJOS_NO_CODIGO:
+            continue
+        if not _solapa(m.start(), m.end()):
+            encontrados.append((m.start(), m.end(), normalizar_codigo(pref, num)))
+
+    encontrados.sort(key=lambda t: t[0])
+    return encontrados
+
+
+def extraer_codigos(texto: str) -> list[str]:
+    """Devuelve la lista de códigos de proyecto normalizados (sin duplicados)."""
+    out: list[str] = []
+    for _, _, cod in _spans_codigos(texto):
+        if cod not in out:
+            out.append(cod)
+    return out
+
+
+def limpiar_codigos(texto: str) -> str:
+    """Elimina la nomenclatura de proyecto del texto conservando la especificación."""
+    txt = str(texto or "")
+    spans = _spans_codigos(txt)
+    if not spans:
+        return txt
+    partes = []
+    pos = 0
+    for ini, fin, _ in spans:
+        partes.append(txt[pos:ini])
+        partes.append(" ")
+        pos = fin
+    partes.append(txt[pos:])
+    return re.sub(r"\s+", " ", "".join(partes)).strip()
+
+
+def clasificar_tokens(texto: str) -> dict:
+    """Clasifica el texto en: codigos, medidas, resistencias, refuerzos y palabras (B-27)."""
+    txt = str(texto or "")
+    codigos = extraer_codigos(txt)
+    medidas = extraer_dimensiones(txt)
+    resistencias = [m.group(0).strip() for m in _RE_RESISTENCIA.finditer(txt)]
+    refuerzos = [m.group(0).strip() for m in _RE_REFUERZO.finditer(txt)]
+    sin_cod_dim = limpiar_codigos(limpiar_dimensiones(txt))
+    sin_tec = _RE_RESISTENCIA.sub(" ", sin_cod_dim)
+    palabras = re.findall(r"[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{2,}", sin_tec.lower())
+    return {
+        "codigos": codigos,
+        "medidas": medidas,
+        "resistencias": resistencias,
+        "refuerzos": refuerzos,
+        "palabras": palabras,
+    }

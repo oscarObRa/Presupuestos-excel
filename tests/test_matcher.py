@@ -212,6 +212,74 @@ def test_bugs_b37_saco_y_alcance():
           f"palabras de alcance se conservan en tokens(): {tks}")
 
 
+def test_nomenclatura_b27():
+    print("\n11. B-27: nomenclatura de proyecto (ZA.01, V-01) como etiqueta, no contenido")
+    from src.especificacion import (
+        clasificar_tokens,
+        extraer_codigos,
+        limpiar_codigos,
+    )
+
+    # 1) Normalización de formato: ZA.01 == ZA-01 == ZA 01 == ZA01; V-01 == V01
+    for txt in ("Zapata ZA.01 de concreto", "Zapata ZA-01 de concreto",
+                "Zapata ZA 01 de concreto", "Zapata ZA01 de concreto"):
+        check(extraer_codigos(txt) == ["ZA01"], f"{txt!r} -> ZA01 ({extraer_codigos(txt)})")
+    for txt in ("Viga V-01 acero", "Viga V01 acero"):
+        check(extraer_codigos(txt) == ["V01"], f"{txt!r} -> V01 ({extraer_codigos(txt)})")
+
+    # 2) No confundir especificaciones técnicas con códigos de plano
+    tec = "Concreto f'c=250 kg/cm2 armado con varilla No. 5 acero A36 cal 18 en m2"
+    check(extraer_codigos(tec) == [], f"no marca términos técnicos como código: {extraer_codigos(tec)}")
+    clas = clasificar_tokens("Zapata ZA.01 de 1.80 x 1.80 x 0.20 m f'c=250 varilla No 5")
+    check(clas["codigos"] == ["ZA01"] and bool(clas["medidas"])
+          and bool(clas["resistencias"]) and bool(clas["refuerzos"]),
+          f"clasificar_tokens separa categorías: {clas}")
+    check("ZA.01" not in limpiar_codigos("Zapata ZA.01 de concreto"),
+          "limpiar_codigos quita la etiqueta")
+
+    # 3) Spec igual con código distinto vs spec distinta con código igual
+    conceptos = [
+        {"clave": "Z-180", "unidad": "M3", "precio_unitario": 4500.0,
+         "descripcion": "Zapata ZA.01 de concreto f'c=250 kg/cm2 de 1.80 x 1.80 x 0.20 m armada varilla No 5"},
+        {"clave": "Z-200", "unidad": "M3", "precio_unitario": 5600.0,
+         "descripcion": "Zapata ZA.02 de concreto f'c=250 kg/cm2 de 2.00 x 2.00 x 0.20 m armada varilla No 5"},
+    ]
+    m = matcher_de_prueba(ClienteFake(conceptos))
+
+    # Entrada con código ZA.01 pero spec de 2.00 -> debe elegir Z-200 (spec manda sobre etiqueta)
+    r_spec = m.emparejar([{
+        "id": "N1", "unidad": "M3", "cantidad": 1,
+        "concepto": "Zapata ZA.01 de concreto f'c=250 kg/cm2 de 2.00 x 2.00 x 0.20 m armada varilla No 5",
+    }])[0]
+    check(r_spec["clave_sugerida"] == "Z-200",
+          f"spec distinta con código igual elige la spec correcta Z-200 (fue {r_spec['clave_sugerida']})")
+    check("nomenclatura" in (r_spec.get("aviso") or "").lower(),
+          f"avisa que ignoró la nomenclatura: {r_spec.get('aviso')!r}")
+
+    # 4) Desempate: misma spec con distintos códigos -> el código del input decide;
+    #    si ninguno coincide -> queda preferente (< 75, no confirmado a ciegas).
+    empate = [
+        {"clave": "V-A", "unidad": "ML", "precio_unitario": 800.0,
+         "descripcion": "Viga V-01 de concreto f'c=250 kg/cm2 seccion 20x40 cm"},
+        {"clave": "V-B", "unidad": "ML", "precio_unitario": 820.0,
+         "descripcion": "Viga V-02 de concreto f'c=250 kg/cm2 seccion 20x40 cm"},
+    ]
+    m_emp = matcher_de_prueba(ClienteFake(empate))
+    r_v02 = m_emp.emparejar([{
+        "id": "N2", "unidad": "ML", "cantidad": 5,
+        "concepto": "Viga V02 de concreto f'c=250 kg/cm2 seccion 20x40 cm",
+    }])[0]
+    check(r_v02["clave_sugerida"] == "V-B",
+          f"V02 desempata hacia V-02 (V-B): fue {r_v02['clave_sugerida']}")
+
+    r_v09 = m_emp.emparejar([{
+        "id": "N3", "unidad": "ML", "cantidad": 5,
+        "concepto": "Viga V-09 de concreto f'c=250 kg/cm2 seccion 20x40 cm",
+    }])[0]
+    check(r_v09["estado"] == "dudoso" and r_v09["score"] == 74.0,
+          f"V-09 sin código coincidente en empate queda preferente (estado={r_v09['estado']}, score={r_v09['score']})")
+
+
 def main():
     print("=== PRUEBAS DE MATCHER ===")
     test_match_exacto_misma_unidad()
@@ -224,6 +292,7 @@ def main():
     test_dimensiones_numericas()
     test_dimensiones_en_matcher()
     test_bugs_b37_saco_y_alcance()
+    test_nomenclatura_b27()
 
     print("\n" + "=" * 50)
     if FALLOS:
