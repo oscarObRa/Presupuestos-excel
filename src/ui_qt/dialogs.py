@@ -846,11 +846,11 @@ class ApuLabDialog(QDialog):
         tiene = bool(codigo)
 
         stg_db = ruta_staging_db(self.staging_db)
-        est_stg = obtener_estado_staging(codigo, ruta=stg_db) if (codigo and stg_db) else None
+        est_stg = obtener_estado_staging(codigo, ruta=stg_db) if codigo else None
         txt_stg = (
             f" · Staging: <b>{est_stg['estado_costeo']}</b>"
             if est_stg
-            else ("" if stg_db else " · <i>Define PONTEM_STAGING_DB para habilitar staging</i>")
+            else f" · Staging local: <code>{stg_db.name}</code>"
         )
         n_nuevos = len(self.insumos_nuevos_staging)
         txt_nuevos = f" · Insumos nuevos → staging: <b>{n_nuevos}</b>" if n_nuevos else ""

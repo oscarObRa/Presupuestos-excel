@@ -22,10 +22,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.staging_client import (  # noqa: E402
+    DEFAULT_STAGING_DB,
     StagingError,
     listar_propuestas_staging,
     obtener_estado_staging,
     registrar_propuesta_staging,
+    ruta_staging_db,
 )
 from src.sesion_service import promover_borrador_a_staging  # noqa: E402
 
@@ -134,8 +136,22 @@ def test_promover_desde_sesion_service(tmp):
     check(not res_no["ok"], f"rechaza borrador en_revision: {res_no}")
 
 
+def test_ruta_default_en_este_repo():
+    print("\n0. Ruta por defecto en datos_locales/costos_staging.db (sin variable de Windows)")
+    previo = os.environ.pop("PONTEM_STAGING_DB", None)
+    try:
+        r = ruta_staging_db()
+        check(r == DEFAULT_STAGING_DB.resolve(), f"usa datos_locales/costos_staging.db: {r}")
+        check(r.parent.name == "datos_locales" and r.name == "costos_staging.db",
+              f"vive en datos_locales/ del repo: {r}")
+    finally:
+        if previo is not None:
+            os.environ["PONTEM_STAGING_DB"] = previo
+
+
 def main():
     print("=== PRUEBAS DE STAGING SQL (Fase 2) ===")
+    test_ruta_default_en_este_repo()
     with tempfile.TemporaryDirectory() as tmp:
         test_staging_basico_e_idempotencia(tmp)
         test_guardrails_staging(tmp)

@@ -28,6 +28,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 ESTADOS_COSTEO = ("pendiente", "aprobada", "rechazada", "importada")
+DEFAULT_STAGING_DB = (
+    Path(__file__).resolve().parents[1] / "datos_locales" / "costos_staging.db"
+)
 
 _DDL_PROPUESTA_COSTEO = """
 CREATE TABLE IF NOT EXISTS propuesta_costeo (
@@ -56,12 +59,18 @@ class StagingError(Exception):
     """Error de validación o acceso a `costos_staging.db`."""
 
 
-def ruta_staging_db(ruta: Optional[str | Path] = None) -> Optional[Path]:
-    """Resuelve la ruta de `costos_staging.db` desde parámetro o `PONTEM_STAGING_DB`."""
+def ruta_staging_db(ruta: Optional[str | Path] = None) -> Path:
+    """Resuelve la ruta de `costos_staging.db`.
+
+    Por defecto vive dentro de este repo en `datos_locales/costos_staging.db`
+    (ignorado por git; `costeo` lo consulta para revisar e importar). No exige
+    variables de entorno de Windows; `PONTEM_STAGING_DB` queda solo como
+    override opcional.
+    """
     raw = ruta if ruta is not None else os.environ.get("PONTEM_STAGING_DB")
-    if not raw or not str(raw).strip():
-        return None
-    return Path(str(raw).strip()).expanduser().resolve()
+    if raw and str(raw).strip():
+        return Path(str(raw).strip()).expanduser().resolve()
+    return DEFAULT_STAGING_DB.resolve()
 
 
 def _validar_destino_staging(db_path: Path) -> None:

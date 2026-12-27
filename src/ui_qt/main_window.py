@@ -69,6 +69,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.apu_db import ProveedorAPU
+from src.apu_headless_client import ruta_headless as apu_ruta_headless
 from src.costeo_client import ClienteCosteo, descubrir_repo_costeo
 from src.llm import CONFIANZA_MIN_IA, ClienteLLM, aplicar_sugerencias, cargar_config_llm
 from src.matcher import PISO_BUSQUEDA, UMBRAL_CONFIRMADO, UMBRAL_PREFERENTE
@@ -370,6 +371,17 @@ class MainWindow(QMainWindow):
         self.lbl_fuente = QLabel("Fuente de costos: pendiente de cargar archivo.")
         self.lbl_fuente.setWordWrap(True)
         self.lbl_fuente.setStyleSheet("font-weight: bold; color: #243B53;")
+        apu_cli = apu_ruta_headless()
+        apu_txt = (
+            f"✓ Apu (PU_LAB): listo ({apu_cli.parent.parent})"
+            if apu_cli.exists()
+            else f"⚠ Apu (PU_LAB): no encontrado en {apu_cli}"
+        )
+        self.lbl_integraciones = QLabel(
+            f"{apu_txt} · Bandeja staging local: {ruta_staging_db()}"
+        )
+        self.lbl_integraciones.setWordWrap(True)
+        self.lbl_integraciones.setStyleSheet("color: #2E7D32; font-size: 11px;")
         self.lbl_regla = QLabel(
             f"Regla fija (B-23): ≥{UMBRAL_CONFIRMADO}% confirmado · "
             f"{UMBRAL_PREFERENTE}–{UMBRAL_CONFIRMADO}% preferente · "
@@ -389,6 +401,7 @@ class MainWindow(QMainWindow):
         row_loc.addWidget(self.btn_ir_revision)
 
         li.addWidget(self.lbl_fuente)
+        li.addWidget(self.lbl_integraciones)
         li.addWidget(self.lbl_regla)
         li.addLayout(row_loc)
         col_izq.addWidget(g_info)
@@ -1614,14 +1627,10 @@ class MainWindow(QMainWindow):
 
     def _refrescar_staging(self):
         ruta = ruta_staging_db()
-        if not ruta:
-            self.lbl_staging.setText("Define PONTEM_STAGING_DB para consultar costos_staging.db.")
-            self.model_staging.actualizar(pd.DataFrame())
-            return
         filtro = self.cmb_stg_estado.currentText()
         estado = None if filtro == "Todos" else filtro
-        filas = listar_propuestas_staging(ruta, estado_costeo=estado)
-        self.lbl_staging.setText(f"Staging SQL: {ruta} ({len(filas)} propuesta(s))")
+        filas = listar_propuestas_staging(ruta, estado=estado)
+        self.lbl_staging.setText(f"Staging SQL local: {ruta} ({len(filas)} propuesta(s))")
         self.model_staging.actualizar(pd.DataFrame(filas))
 
     def _liberar_worker(self, worker):

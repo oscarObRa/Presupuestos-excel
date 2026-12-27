@@ -1111,7 +1111,7 @@ def dialogo_completar_con_apu(tok: str):
 
     st.divider()
     staging_path = ruta_staging_db()
-    reg_staging = obtener_estado_staging(codigo) if staging_path else None
+    reg_staging = obtener_estado_staging(codigo)
     if reg_staging:
         st.success(
             f"📥 En staging SQL (`{staging_path.name}`): estado Costeo "
@@ -1119,19 +1119,15 @@ def dialogo_completar_con_apu(tok: str):
             f"clave `{reg_staging.get('clave_concepto', '')}`"
         )
     st.caption(
-        "📤 La promoción a `costos_canonico.db` **nunca** se ejecuta desde Presupuestos. "
-        "Solo borradores **aprobados** pueden enviarse a la bandeja `costos_staging.db` "
-        "(variable `PONTEM_STAGING_DB`) para revisión e importación de Costeo."
+        f"📤 La promoción a `costos_canonico.db` **nunca** se ejecuta desde Presupuestos. "
+        f"Solo borradores **aprobados** pueden enviarse a la bandeja local `{staging_path}` "
+        f"para que Costeo los revise e importe."
     )
-    puede_staging = (str(estado).lower() == "aprobado") and (staging_path is not None)
+    puede_staging = str(estado).lower() == "aprobado"
     ayuda_staging = (
         f"Envía el borrador aprobado a {staging_path}"
         if puede_staging
-        else (
-            "Primero aprueba el borrador."
-            if staging_path is not None
-            else "Define la variable de entorno PONTEM_STAGING_DB apuntando a costos_staging.db."
-        )
+        else "Primero aprueba el borrador."
     )
     if st.button(
         "📤 Promover borrador aprobado a staging SQL",
