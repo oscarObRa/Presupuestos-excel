@@ -96,7 +96,7 @@ from src.ui_qt.models import (
     PresupuestoTableModel,
     RevisionTableModel,
 )
-from src.ui_qt.workers import AnalisisWorker, ExportarWorker, FuncionWorker
+from src.ui_qt.workers import AnalisisWorker, ExportarWorker, FuncionWorker, IaWorker
 from src.validador import formatear_reporte, validar_libro
 from src.workbench import (
     ESTADOS_PENDIENTES,
@@ -359,6 +359,7 @@ class MainWindow(QMainWindow):
         self.chk_formulas_vivas.toggled.connect(lambda _: self._refrescar_vistas())
         self.chk_ia = QCheckBox("Ejecutar IA automáticamente al abrir un .xlsx")
         self.chk_ia.setEnabled(self._llm.disponible)
+        self.chk_ia.setChecked(self._llm.disponible)
         self.chk_ia.setToolTip(self._llm.estado())
         gf.addWidget(self.chk_formulas_vivas, 3, 0, 1, 4)
         gf.addWidget(self.chk_ia, 4, 0, 1, 4)
@@ -485,21 +486,44 @@ class MainWindow(QMainWindow):
         self.tbl_rev.selectionModel().currentRowChanged.connect(
             lambda cur, _prev: self._actualizar_detalle_fila(cur.row() if cur.isValid() else -1)
         )
-        lay.addWidget(self.tbl_rev, 1)
+
+        # Panel inferior interactivo: detalle + opciones sugeridas (candidatos/IA)
+        panel_cands = QGroupBox("Opciones sugeridas para el concepto seleccionado (doble clic para elegir)")
+        lc = QVBoxLayout(panel_cands)
+        lc.setContentsMargins(8, 6, 8, 6)
+        lc.setSpacing(4)
 
         self.lbl_detalle_rev = QLabel(
-            "Doble clic en una fila para abrir su APU (B-21) o selecciona un concepto para ver su detalle."
+            "Selecciona un concepto para ver sus opciones sugeridas, o haz doble clic en una fila para abrir su APU."
         )
         self.lbl_detalle_rev.setWordWrap(True)
-        self.lbl_detalle_rev.setStyleSheet(
-            "background:#FFFFFF; border:1px solid #D5DCE4; padding:6px 8px; border-radius:4px;"
-        )
-        lay.addWidget(self.lbl_detalle_rev)
+        self.lbl_detalle_rev.setStyleSheet("color: #243B53; font-size: 11px;")
+        lc.addWidget(self.lbl_detalle_rev)
+
+        self.model_cands_rev = DataFrameTableModel(parent=self)
+        self.tbl_cands_rev = QTableView()
+        self.tbl_cands_rev.setModel(self.model_cands_rev)
+        self.tbl_cands_rev.setSelectionBehavior(QTableView.SelectRows)
+        self.tbl_cands_rev.setSelectionMode(QTableView.SingleSelection)
+        self.tbl_cands_rev.setAlternatingRowColors(True)
+        self.tbl_cands_rev.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.tbl_cands_rev.doubleClicked.connect(lambda _: self._accion_elegir_candidato_inline())
+        lc.addWidget(self.tbl_cands_rev, 1)
+
+        split_rev = QSplitter(Qt.Vertical)
+        split_rev.addWidget(self.tbl_rev)
+        split_rev.addWidget(panel_cands)
+        split_rev.setSizes([380, 190])
+        lay.addWidget(split_rev, 1)
 
         acc = QHBoxLayout()
+        self.btn_elegir_cand = QPushButton("Elegir opción sugerida")
+        self.btn_elegir_cand.setObjectName("PrimaryBtn")
+        self.btn_elegir_cand.setEnabled(False)
+        self.btn_elegir_cand.clicked.connect(self._accion_elegir_candidato_inline)
         self.btn_abrir_apu_modal = QPushButton("Abrir APU")
         self.btn_abrir_apu_modal.clicked.connect(self._accion_abrir_apu_modal)
-        self.btn_catalogo = QPushButton("Candidatos / Catálogo / Alias")
+        self.btn_catalogo = QPushButton("Buscar en catálogo / Alias")
         self.btn_catalogo.clicked.connect(self._accion_catalogo_dialog)
         self.btn_ok = QPushButton("Marcar confirmado")
         self.btn_ok.clicked.connect(lambda: self._accion_fila_rev(estado="confirmado"))
@@ -515,8 +539,9 @@ class MainWindow(QMainWindow):
         self.btn_apu_lab.clicked.connect(self._accion_completar_apu)
 
         for b in (
-            self.btn_abrir_apu_modal, self.btn_catalogo, self.btn_ok,
-            self.btn_pend, self.btn_quitar, self.btn_reset, self.btn_apu_lab,
+            self.btn_elegir_cand, self.btn_abrir_apu_modal, self.btn_catalogo,
+            self.btn_ok, self.btn_pend, self.btn_quitar, self.btn_reset,
+            self.btn_apu_lab,
         ):
             acc.addWidget(b)
         acc.addStretch()
@@ -1086,7 +1111,12 @@ class MainWindow(QMainWindow):
     # Acciones de Revisión, IA, Presupuesto y Apu
     # ------------------------------------------------------------------
     def _accion_correr_ia(self):
-        if not self.resultados_base or not self._llm.disponible or self.matcher is None:
+        if not self.resultados_base or not self._llm.disponible:
+            return
+        if self.matcher is None and self.cost_client is not None:
+            self.matcher = crear_matcher_con_locales(self.cost_client)
+        if self.matcher is None:
+            QMessageBox.warning(self, "IA", "No hay catálogo cargado para buscar candidatos.")
             return
         pend = sum(1 for r in self.resultados_base if r.get("estado") in ("dudoso", "sin_match"))
         if not pend:
@@ -1097,30 +1127,14 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(True)
         self.statusBar().showMessage(f"Consultando IA ({pend} pendientes)...")
 
-        def _run():
-            stats: dict[str, Any] = {}
-            sugs = self._llm.resolver(
-                self.resultados_base,
-                buscar=self.matcher.candidatos_para_ia,
-                stats=stats,
-            )
-            aplicadas = aplicar_sugerencias(
-                self.resultados_base,
-                self.cost_client,
-                sugs,
-                auto_aplicar=self._llm_cfg.get("auto_aplicar", True),
-                confianza_minima=CONFIANZA_MIN_IA,
-            )
-            quedan = sum(1 for r in self.resultados_base if r.get("estado") in ("dudoso", "sin_match"))
-            stats.update(
-                sugerencias=len(sugs),
-                aplicadas=int(aplicadas),
-                no_aplicadas=max(0, len(sugs) - int(aplicadas)),
-                quedan=quedan,
-            )
-            return stats
-
-        worker = FuncionWorker(_run, parent=self)
+        worker = IaWorker(
+            llm_cliente=self._llm,
+            resultados_base=self.resultados_base,
+            buscar=self.matcher.candidatos_para_ia,
+            cost_client=self.cost_client,
+            auto_aplicar=self._llm_cfg.get("auto_aplicar", True),
+            parent=self,
+        )
 
         def _ok(stats: dict):
             self.progress.setVisible(False)
@@ -1138,6 +1152,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "IA", msg)
             self.statusBar().showMessage("Error al consultar IA.")
 
+        worker.progreso_ia.connect(self._on_progreso_ia)
         worker.completado.connect(_ok)
         worker.error.connect(_err)
         worker.finished.connect(lambda: self._liberar_worker(worker))
@@ -1466,6 +1481,11 @@ class MainWindow(QMainWindow):
             )
             df = df[mask]
         self.model_rev.actualizar(df)
+        if self.model_rev.rowCount() > 0:
+            self.tbl_rev.selectRow(0)
+            self._actualizar_detalle_fila(0)
+        else:
+            self._actualizar_detalle_fila(-1)
         res = self.estado_derivado["resumen"]
         sin_p = self.estado_derivado["totales"].get("sin_precio", 0)
         self.lbl_kpis_rev.setText(
@@ -1473,17 +1493,75 @@ class MainWindow(QMainWindow):
             f"Sin precio ($0): {sin_p} · Total: {res['total']}"
         )
 
+    def _opciones_candidatos_para_fila(self, res: dict) -> list[dict]:
+        """Combina sugerencia/alternativas de IA y candidatos del matcher sin duplicar."""
+        filas: list[dict] = []
+        vistos: set[str] = set()
+
+        def _agregar(clave: str, origen: str, score: float = 0.0, dims: str = "",
+                     desc: str = "", uni: str = "", pu: float = 0.0):
+            clave = str(clave or "").strip()
+            if not clave or clave in vistos:
+                return
+            if (not desc or not uni) and self.cost_client is not None and hasattr(self.cost_client, "por_clave"):
+                try:
+                    cat = self.cost_client.por_clave(clave) or {}
+                    desc = desc or str(cat.get("descripcion") or "")
+                    uni = uni or str(cat.get("unidad") or "")
+                    pu = pu or float(cat.get("precio_unitario") or 0)
+                except Exception:
+                    pass
+            vistos.add(clave)
+            filas.append({
+                "Origen": origen,
+                "clave": clave,
+                "descripcion": desc,
+                "unidad": uni,
+                "PU": round(float(pu or 0), 2),
+                "score": round(float(score or 0), 1),
+                "dimensiones": dims,
+            })
+
+        # 1) Sugerencia principal y alternativas de IA
+        if res.get("clave_ia"):
+            conf = float(res.get("confianza_ia") or 0) * 100.0
+            _agregar(str(res["clave_ia"]), f"IA ({conf:.0f}%)", score=conf)
+        for alt in (res.get("alternativas_ia") or []):
+            if isinstance(alt, dict):
+                _agregar(
+                    str(alt.get("clave") or ""),
+                    "IA alternativa",
+                    desc=str(alt.get("descripcion") or alt.get("motivo") or ""),
+                )
+            elif isinstance(alt, str) and alt.strip():
+                _agregar(alt.strip(), "IA alternativa")
+
+        # 2) Top candidatos del matcher
+        for c in (res.get("candidatos") or []):
+            _agregar(
+                str(c.get("clave") or ""),
+                "Catálogo",
+                score=float(c.get("score") or 0),
+                dims=str(c.get("dimensiones") or ""),
+                desc=str(c.get("descripcion") or ""),
+                uni=str(c.get("unidad") or ""),
+                pu=float(c.get("precio_unitario") or 0),
+            )
+        return filas
+
     def _actualizar_detalle_fila(self, fila: int):
         tok = self.model_rev.token_en_fila(fila) if fila >= 0 else None
         if not tok:
             self.lbl_detalle_rev.setText(
-                "Doble clic en una fila para abrir su APU (B-21) o selecciona un concepto."
+                "Selecciona un concepto para ver sus opciones sugeridas, o haz doble clic en una fila para abrir su APU."
             )
+            self.model_cands_rev.actualizar(pd.DataFrame())
+            self.btn_elegir_cand.setEnabled(False)
             return
         res = self._resultado_por_token(str(tok)) or {}
         partes = [
             f"<b>{res.get('id_entrada', tok)}</b> ({res.get('estado', '')}) · "
-            f"Clave: <b>{res.get('clave_sugerida') or '—'}</b> · "
+            f"Clave actual: <b>{res.get('clave_sugerida') or '—'}</b> · "
             f"Score: {float(res.get('score') or 0):.1f}"
         ]
         if res.get("aviso"):
@@ -1494,6 +1572,28 @@ class MainWindow(QMainWindow):
             b = self.apu_borradores[str(tok)]
             partes.append(f"<b>Apu:</b> {b.get('borrador_codigo', '—')} ({b.get('estado', '—')})")
         self.lbl_detalle_rev.setText(" · ".join(partes))
+
+        opciones = self._opciones_candidatos_para_fila(res)
+        self.model_cands_rev.actualizar(pd.DataFrame(opciones))
+        tiene_op = len(opciones) > 0
+        self.btn_elegir_cand.setEnabled(tiene_op)
+        if tiene_op:
+            self.tbl_cands_rev.selectRow(0)
+
+    def _accion_elegir_candidato_inline(self):
+        tok = self._token_seleccionado()
+        idx = self.tbl_cands_rev.currentIndex()
+        df_c = self.model_cands_rev.dataframe()
+        if not tok or not idx.isValid() or df_c.empty:
+            return
+        clave = str(df_c.iloc[idx.row()].get("clave") or "").strip()
+        if not clave:
+            return
+        self.correcciones = actualizar_correccion(
+            self.correcciones, tok, clave=clave, estado="confirmado"
+        )
+        self._refrescar_vistas()
+        self.statusBar().showMessage(f"Aplicada opción '{clave}' a {tok}.")
 
     def _refrescar_tabla_presupuesto(self):
         df = self.estado_derivado["df_pres"].copy()

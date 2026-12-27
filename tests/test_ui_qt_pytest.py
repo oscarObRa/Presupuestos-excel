@@ -246,6 +246,7 @@ def test_dialogo_apu_lab_guardrails_staging(qtbot, tmp_path):
     assert dlg_ok.btn_staging.isEnabled()
     assert dlg_ok.model_comp.rowCount() == 1
 
+    # Promoción directa vía sesion_service (sin llamar a PU_LAB real)
     from src.sesion_service import promover_borrador_a_staging
     r_stg = promover_borrador_a_staging(
         dlg_ok.datos_borrador,
@@ -255,3 +256,132 @@ def test_dialogo_apu_lab_guardrails_staging(qtbot, tmp_path):
     )
     assert r_stg["ok"] and r_stg["estado_staging"] == "en_staging"
     assert len(listar_propuestas_staging(db_staging)) == 1
+
+
+def test_revision_muestra_opciones_sugeridas_inline_y_aplica(qtbot):
+    ses = _sesion_fake()
+    # Simular un concepto dudoso con candidatos del catálogo + sugerencia de IA
+    ses["resultados"][-1]["estado"] = "dudoso"
+    ses["resultados"][-1]["clave_ia"] = "CAT-001"
+    ses["resultados"][-1]["confianza_ia"] = 0.72
+    ses["resultados"][-1]["candidatos"] = [
+        {
+            "clave": "CAT-002",
+            "descripcion": "Muro de block hueco de concreto 15x20x40cm",
+            "unidad": "M2",
+            "precio_unitario": 350.0,
+            "score": 68.0,
+            "dimensiones": "",
+        },
+        {
+            "clave": "CAT-005",
+            "descripcion": "Excavacion de material B",
+            "unidad": "M3",
+            "precio_unitario": 149.69,
+            "score": 54.0,
+            "dimensiones": "",
+        },
+    ]
+
+    win = MainWindow()
+    qtbot.addWidget(win)
+    # Si hay LLM disponible, la casilla de IA al abrir queda marcada por defecto
+    assert win.chk_ia.isChecked() == win._llm.disponible
+
+    win.cargar_sesion_analizada(ses, "dudosos.xlsx")
+    assert win.model_rev.rowCount() == 1
+    # Las opciones sugeridas aparecen de inmediato sin abrir ningún modal
+    assert win.model_cands_rev.rowCount() == 3  # 1 IA + 2 catálogo
+    df_c = win.model_cands_rev.dataframe()
+    assert df_c.iloc[0]["clave"] == "CAT-001"
+    assert "IA" in df_c.iloc[0]["Origen"]
+    assert win.btn_elegir_cand.isEnabled()
+
+    # Seleccionar la segunda opción (CAT-002) y aplicarla en 1 clic
+    win.tbl_cands_rev.selectRow(1)
+    win._accion_elegir_candidato_inline()
+    assert win.correcciones["EXT-01"]["clave"] == "CAT-002"
+    assert win.correcciones["EXT-01"]["estado"] == "confirmado"
+    assert win.model_rev.rowCount() == 0  # salió de Pendientes
+
+
+def test_apu_lab_flujo_iterativo_normalizar_y_faltante_staging(qtbot, tmp_path):
+    db_staging = tmp_path / "costos_staging.db"
+    res = {"id_entrada": "EXT-01", "concepto_entrada": "Zapata especial", "unidad_entrada": "PZA"}
+
+    def _elegir_primero(_desc, _tipo, _uni, cands):
+        return "usar", cands[0]
+
+    confirmados: list[str] = []
+
+    def _confirmar_si(desc, _tipo, _uni):
+        confirmados.append(desc)
+        return True
+
+    dlg = ApuLabDialog(
+        token="EXT-01",
+        resultado=res,
+        datos_borrador={
+            "borrador_codigo": "BR-IT-1",
+            "clave_concepto": "PRE-IT-1",
+            "estado": "en_revision",
+            "componentes": [],
+        },
+        staging_db=db_staging,
+        on_elegir_normalizacion=_elegir_primero,
+        on_confirmar_faltante=_confirmar_si,
+    )
+    qtbot.addWidget(dlg)
+
+    # 1) Usuario agrega 2 renglones: uno existente ("concreto de 250") y uno inexistente
+    r0 = dlg.model_comp.agregar_fila(
+        tipo="material", descripcion="concreto de 250", unidad="m3", cantidad=0.25
+    )
+    r1 = dlg.model_comp.agregar_fila(
+        tipo="material", descripcion="aditivo especial inexistente", unidad="lt", cantidad=1.0
+    )
+    assert dlg._filas_para_normalizar() == [r0, r1]
+
+    def _fake_norm(desc: str, _tipo):
+        if "concreto" in desc.lower():
+            return {
+                "ok": True,
+                "data": {
+                    "candidatos": [
+                        {
+                            "clave": "CONC-250",
+                            "descripcion": "Concreto premezclado f'c=250 kg/cm2",
+                            "unidad": "M3",
+                            "tipo": "material",
+                        }
+                    ]
+                },
+            }
+        return {"ok": True, "data": {"candidatos": []}}
+
+    def _fake_crear_faltante(desc: str, uni: str, tipo: str):
+        return {
+            "ok": True,
+            "data": {"id_temporal": "TMP-0001", "descripcion": desc, "unidad": uni, "tipo": tipo},
+        }
+
+    resumen = dlg._normalizar_filas_con_fn(
+        [r0, r1],
+        fn_normalizar=_fake_norm,
+        fn_crear_faltante=_fake_crear_faltante,
+        guardar_en_lab=False,
+    )
+    assert resumen == {"normalizados": 1, "nuevos_staging": 1, "omitidos": 0}
+    df_out = dlg.model_comp.dataframe()
+    assert df_out.iloc[0]["clave"] == "CONC-250"
+    assert "250" in df_out.iloc[0]["descripcion"] and df_out.iloc[0]["unidad"] == "M3"
+    assert df_out.iloc[1]["clave"] == ""
+    assert df_out.iloc[1]["id_temporal"] == "TMP-0001"
+    assert confirmados == ["aditivo especial inexistente"]
+    assert len(dlg.insumos_nuevos_staging) == 1
+
+    # 2) Iteración: si el usuario edita la descripción de la fila 0, limpia clave para re-normalizar
+    col_desc = list(df_out.columns).index("descripcion")
+    assert dlg.model_comp.setData(dlg.model_comp.index(0, col_desc), "concreto de 300", Qt.EditRole)
+    assert dlg.model_comp.dataframe().iloc[0]["clave"] == ""
+    assert dlg._filas_para_normalizar() == [0]

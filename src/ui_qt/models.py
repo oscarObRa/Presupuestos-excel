@@ -199,7 +199,15 @@ class ApuTableModel(DataFrameTableModel):
 
 
 class ComponentesApuModel(DataFrameTableModel):
-    """Modelo editable de componentes de un borrador `PU_LAB`."""
+    """Modelo editable de componentes de un borrador `PU_LAB`.
+
+    Resalta visualmente cada fila:
+    - Verde: insumo normalizado con `clave` real del catálogo.
+    - Azul: insumo nuevo registrado con `id_temporal` (viaja al staging).
+    - Ámbar: fila nueva o editada pendiente de normalizar con Apu.
+    Al editar `descripcion`, limpia `clave`/`id_temporal` para forzar
+    re-normalización iterativa.
+    """
 
     def __init__(self, df: Optional[pd.DataFrame] = None, parent=None):
         super().__init__(
@@ -211,3 +219,107 @@ class ComponentesApuModel(DataFrameTableModel):
             },
             parent=parent,
         )
+
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole):
+        if role == Qt.BackgroundRole and index.isValid() and not self._df.empty:
+            fila = self._df.iloc[index.row()]
+            clave = str(fila.get("clave") or "").strip()
+            id_temp = str(fila.get("id_temporal") or "").strip()
+            if clave:
+                return QBrush(QColor("#EEF7EE"))
+            if id_temp:
+                return QBrush(QColor("#EAF2FD"))
+            return QBrush(QColor("#FFF8E1"))
+        return super().data(index, role)
+
+    def setData(self, index: QModelIndex, value, role: int = Qt.EditRole) -> bool:
+        if role != Qt.EditRole or not index.isValid():
+            return False
+        col = str(self._df.columns[index.column()])
+        anterior = str(self._df.iat[index.row(), index.column()] or "").strip()
+        ok = super().setData(index, value, role)
+        if ok and col == "descripcion":
+            nuevo_txt = str(value or "").strip()
+            if nuevo_txt != anterior:
+                r = index.row()
+                if "clave" in self._df.columns:
+                    self._df.at[self._df.index[r], "clave"] = ""
+                if "id_temporal" in self._df.columns:
+                    self._df.at[self._df.index[r], "id_temporal"] = ""
+                if "requiere_revision" in self._df.columns:
+                    self._df.at[self._df.index[r], "requiere_revision"] = True
+                izq = self.index(r, 0)
+                der = self.index(r, self.columnCount() - 1)
+                self.dataChanged.emit(izq, der, [Qt.DisplayRole, Qt.EditRole, Qt.BackgroundRole])
+        return ok
+
+    def agregar_fila(
+        self,
+        *,
+        tipo: str = "material",
+        descripcion: str = "",
+        unidad: str = "pza",
+        cantidad: float = 1.0,
+    ) -> int:
+        from src.sesion_service import CAMPOS_COMP_APU
+
+        nueva = {
+            "tipo": tipo,
+            "clave": "",
+            "id_temporal": "",
+            "descripcion": descripcion,
+            "unidad": unidad,
+            "modo_cantidad": "cantidad",
+            "cantidad": float(cantidad),
+            "rendimiento": None,
+            "factor_desperdicio": 0.0,
+            "es_porcentual": False,
+            "es_estimado": False,
+            "requiere_revision": True,
+            "confianza": 0.8,
+            "nota": "",
+        }
+        self.beginResetModel()
+        cols = list(self._df.columns) if len(self._df.columns) else list(CAMPOS_COMP_APU)
+        df_new = pd.DataFrame([nueva], columns=cols)
+        self._df = pd.concat([self._df, df_new], ignore_index=True) if not self._df.empty else df_new
+        self.endResetModel()
+        return len(self._df) - 1
+
+    def quitar_fila(self, fila: int) -> bool:
+        if not (0 <= fila < len(self._df)):
+            return False
+        self.beginResetModel()
+        self._df = self._df.drop(self._df.index[fila]).reset_index(drop=True)
+        self.endResetModel()
+        return True
+
+    def aplicar_normalizacion_en_fila(
+        self,
+        fila: int,
+        *,
+        clave: str = "",
+        id_temporal: str = "",
+        descripcion: Optional[str] = None,
+        unidad: Optional[str] = None,
+        nota: Optional[str] = None,
+        requiere_revision: bool = False,
+    ) -> None:
+        if not (0 <= fila < len(self._df)):
+            return
+        idx_lbl = self._df.index[fila]
+        if "clave" in self._df.columns:
+            self._df.at[idx_lbl, "clave"] = str(clave or "")
+        if "id_temporal" in self._df.columns:
+            self._df.at[idx_lbl, "id_temporal"] = str(id_temporal or "")
+        if descripcion is not None and "descripcion" in self._df.columns:
+            self._df.at[idx_lbl, "descripcion"] = str(descripcion)
+        if unidad is not None and "unidad" in self._df.columns:
+            self._df.at[idx_lbl, "unidad"] = str(unidad)
+        if nota is not None and "nota" in self._df.columns:
+            self._df.at[idx_lbl, "nota"] = str(nota)
+        if "requiere_revision" in self._df.columns:
+            self._df.at[idx_lbl, "requiere_revision"] = bool(requiere_revision)
+        izq = self.index(fila, 0)
+        der = self.index(fila, self.columnCount() - 1)
+        self.dataChanged.emit(izq, der, [Qt.DisplayRole, Qt.EditRole, Qt.BackgroundRole])

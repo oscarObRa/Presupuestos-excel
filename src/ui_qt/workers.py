@@ -89,3 +89,59 @@ class FuncionWorker(QThread):
             self.completado.emit(self._fn())
         except Exception as exc:
             self.error.emit(str(exc))
+
+
+class IaWorker(QThread):
+    """Ejecuta la consulta de IA bajo demanda emitiendo progreso por lote."""
+
+    progreso_ia = Signal(str, int, int)
+    completado = Signal(dict)
+    error = Signal(str)
+
+    def __init__(
+        self,
+        *,
+        llm_cliente,
+        resultados_base: list[dict],
+        buscar,
+        cost_client,
+        auto_aplicar: bool = True,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._llm = llm_cliente
+        self._resultados = resultados_base
+        self._buscar = buscar
+        self._cost_client = cost_client
+        self._auto_aplicar = auto_aplicar
+
+    def run(self) -> None:
+        try:
+            from src.llm import CONFIANZA_MIN_IA, aplicar_sugerencias
+
+            stats: dict[str, Any] = {}
+            sugs = self._llm.resolver(
+                self._resultados,
+                buscar=self._buscar,
+                stats=stats,
+                on_progreso=self.progreso_ia.emit,
+            )
+            aplicadas = aplicar_sugerencias(
+                self._resultados,
+                self._cost_client,
+                sugs,
+                auto_aplicar=self._auto_aplicar,
+                confianza_minima=CONFIANZA_MIN_IA,
+            )
+            quedan = sum(
+                1 for r in self._resultados if r.get("estado") in ("dudoso", "sin_match")
+            )
+            stats.update(
+                sugerencias=len(sugs),
+                aplicadas=int(aplicadas),
+                no_aplicadas=max(0, len(sugs) - int(aplicadas)),
+                quedan=quedan,
+            )
+            self.completado.emit(stats)
+        except Exception as exc:
+            self.error.emit(str(exc))

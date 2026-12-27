@@ -598,17 +598,104 @@ class LocalDataDialog(QDialog):
 
 
 # ---------------------------------------------------------------------------
-# 4. Diálogo completo de Apu (PU_LAB) + promoción a staging SQL (Fases 1–3)
+# 4. Diálogo iterativo de Apu (PU_LAB) + normalización + staging SQL
 # ---------------------------------------------------------------------------
 
+class SeleccionarInsumoApuDialog(QDialog):
+    """Mini-selector para elegir el insumo real normalizado por Apu o marcarlo como nuevo."""
+
+    def __init__(
+        self,
+        *,
+        texto_usuario: str,
+        tipo: str,
+        unidad: str,
+        candidatos: list[dict],
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.candidatos = list(candidatos or [])
+        self.accion: str = "omitir"  # "usar" | "nuevo" | "omitir"
+        self.elegido: Optional[dict] = None
+
+        self.setWindowTitle("Normalizar insumo con Apu")
+        self.resize(760, 400)
+        lay = QVBoxLayout(self)
+
+        lbl = QLabel(
+            f"<b>Insumo escrito:</b> {texto_usuario} "
+            f"<span style='color:#486581;'>({tipo} · {unidad or 's/u'})</span><br>"
+            "Elige el insumo real existente del catálogo para reemplazarlo en el cuadro, "
+            "o márcalo como insumo nuevo para enviarlo al staging."
+        )
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        filas = [
+            {
+                "clave": c.get("clave", ""),
+                "descripcion": c.get("descripcion", ""),
+                "unidad": c.get("unidad", ""),
+                "tipo": c.get("tipo", tipo),
+                "coincidencia": c.get("coincidencia", ""),
+            }
+            for c in self.candidatos
+        ]
+        self.model = DataFrameTableModel(pd.DataFrame(filas), parent=self)
+        self.tbl = QTableView()
+        self.tbl.setModel(self.model)
+        self.tbl.setSelectionBehavior(QTableView.SelectRows)
+        self.tbl.setSelectionMode(QTableView.SingleSelection)
+        self.tbl.setAlternatingRowColors(True)
+        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.tbl.doubleClicked.connect(lambda _: self._usar_seleccionado())
+        if self.candidatos:
+            self.tbl.selectRow(0)
+        lay.addWidget(self.tbl, 1)
+
+        row = QHBoxLayout()
+        btn_usar = QPushButton("Usar insumo seleccionado")
+        btn_usar.setObjectName("PrimaryBtn")
+        btn_usar.setEnabled(bool(self.candidatos))
+        btn_usar.clicked.connect(self._usar_seleccionado)
+        btn_nuevo = QPushButton("No existe — agregar como insumo nuevo (staging)")
+        btn_nuevo.clicked.connect(self._marcar_nuevo)
+        btn_omitir = QPushButton("Dejar sin cambios")
+        btn_omitir.clicked.connect(self.reject)
+        row.addWidget(btn_usar)
+        row.addWidget(btn_nuevo)
+        row.addStretch()
+        row.addWidget(btn_omitir)
+        lay.addLayout(row)
+
+    def _usar_seleccionado(self):
+        idx = self.tbl.currentIndex()
+        if not idx.isValid() or not (0 <= idx.row() < len(self.candidatos)):
+            return
+        self.elegido = dict(self.candidatos[idx.row()])
+        self.accion = "usar"
+        self.accept()
+
+    def _marcar_nuevo(self):
+        self.accion = "nuevo"
+        self.accept()
+
+
 class ApuLabDialog(QDialog):
-    """Orquesta un borrador de Apu vía `apu_headless_client` y staging SQL.
+    """Orquesta un borrador iterativo de Apu vía `apu_headless_client` y staging SQL.
+
+    Flujo iterativo:
+      1. `Generar propuesta con Apu` -> llena el cuadro editable de componentes.
+      2. Edita cantidades/descripciones, agrega (`+ Agregar insumo`) o quita renglones.
+      3. `Normalizar insumos con Apu` -> convierte lo escrito (ej. "concreto de 250")
+         al insumo real del catálogo (`clave` + `descripcion` + `unidad`). Si no existe,
+         pregunta al usuario si desea agregarlo como insumo nuevo al staging (`id_temporal`).
+      4. Repite los pasos 2 y 3 las veces necesarias -> `Validar` -> `Aprobar` ->
+         `Promover borrador aprobado a staging SQL`.
 
     Invariantes:
-    - Invoca a `PU_LAB` únicamente vía `src/apu_headless_client.py` (nunca importa `PU_LAB`).
-    - Nunca invoca `promover --confirmar` contra la BD canónica.
-    - Promover a staging solo se habilita si `estado == "aprobado"` y
-      `PONTEM_STAGING_DB` (o `staging_db`) está configurado.
+    - Invoca a `PU_LAB` únicamente vía `src/apu_headless_client.py`.
+    - Nunca escribe en `costos_canonico.db`.
     """
 
     def __init__(
@@ -618,6 +705,8 @@ class ApuLabDialog(QDialog):
         resultado: dict,
         datos_borrador: Optional[dict] = None,
         staging_db: Optional[str | Path] = None,
+        on_elegir_normalizacion: Optional[Callable[[str, str, str, list[dict]], tuple[str, Optional[dict]]]] = None,
+        on_confirmar_faltante: Optional[Callable[[str, str, str], bool]] = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -625,18 +714,21 @@ class ApuLabDialog(QDialog):
         self.resultado = resultado
         self.datos_borrador: Optional[dict[str, Any]] = dict(datos_borrador) if datos_borrador else None
         self.staging_db = staging_db
+        self.insumos_nuevos_staging: list[dict[str, Any]] = []
+        self._on_elegir_normalizacion = on_elegir_normalizacion
+        self._on_confirmar_faltante = on_confirmar_faltante
         self._workers: list[FuncionWorker] = []
 
         self.setWindowTitle(f"Completar con Apu (PU_LAB) · {resultado.get('id_entrada', token)}")
-        self.resize(1040, 700)
+        self.resize(1080, 720)
         self._construir_ui()
         self._pintar_borrador()
 
     def _construir_ui(self):
         lay = QVBoxLayout(self)
 
-        # Solicitud
-        box_req = QGroupBox("Solicitud a Apu (PU_LAB)")
+        # Paso 1: Solicitud a Apu
+        box_req = QGroupBox("1. Propuesta de Apu (PU_LAB)")
         lr = QHBoxLayout(box_req)
         self.inp_concepto = QLineEdit(str(self.resultado.get("concepto_entrada") or ""))
         self.inp_unidad = QLineEdit(str(self.resultado.get("unidad_entrada") or "m2"))
@@ -645,11 +737,13 @@ class ApuLabDialog(QDialog):
         for k, txt in ALCANCES_APU.items():
             self.cmb_alcance.addItem(txt, k)
         self.inp_actor = QLineEdit("USUARIO")
-        self.inp_actor.setMaximumWidth(140)
-        self.btn_generar = QPushButton("Generar borrador")
+        self.inp_actor.setMaximumWidth(130)
+        self.btn_generar = QPushButton("Generar propuesta con Apu")
+        self.btn_generar.setObjectName("PrimaryBtn")
         self.btn_generar.clicked.connect(self._accion_generar)
-        self.btn_recargar = QPushButton("Recargar")
+        self.btn_recargar = QPushButton("Recargar borrador")
         self.btn_recargar.clicked.connect(self._accion_recargar)
+
         lr.addWidget(QLabel("Concepto:"))
         lr.addWidget(self.inp_concepto, 1)
         lr.addWidget(QLabel("Unidad:"))
@@ -661,80 +755,67 @@ class ApuLabDialog(QDialog):
         lr.addWidget(self.btn_recargar)
         lay.addWidget(box_req)
 
-        # Estado del borrador y staging
+        # Estado del borrador + leyenda visual
         self.lbl_estado = QLabel("Sin borrador generado aún.")
         self.lbl_estado.setStyleSheet(
-            "background:#F4F6F9; border:1px solid #D5DCE4; padding:6px; border-radius:4px;"
+            "background:#F4F6F9; border:1px solid #D5DCE4; padding:6px 8px; border-radius:4px;"
         )
         lay.addWidget(self.lbl_estado)
 
-        # Pestañas internas: Componentes | Alertas y supuestos | Normalizar / Insumo faltante
+        # Paso 2: Matriz editable e iterativa + alertas
         tabs = QTabWidget()
         lay.addWidget(tabs, 1)
 
-        # Tab Componentes
         w_comp = QWidget()
         lc = QVBoxLayout(w_comp)
+
+        lbl_ayuda = QLabel(
+            "Edita directamente en el cuadro o agrega renglones (ej. <i>concreto de 250</i>) y pulsa "
+            "<b>Normalizar insumos con Apu</b> para sustituirlos por insumos reales del catálogo. "
+            "Verde = insumo real · Ámbar = pendiente de normalizar · Azul = insumo nuevo para staging."
+        )
+        lbl_ayuda.setWordWrap(True)
+        lbl_ayuda.setStyleSheet("color:#486581; font-size:11px;")
+        lc.addWidget(lbl_ayuda)
+
         self.model_comp = ComponentesApuModel(parent=self)
         self.tbl_comp = QTableView()
         self.tbl_comp.setModel(self.model_comp)
+        self.tbl_comp.setSelectionBehavior(QTableView.SelectRows)
+        self.tbl_comp.setSelectionMode(QTableView.SingleSelection)
         self.tbl_comp.setAlternatingRowColors(True)
+        self.tbl_comp.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         lc.addWidget(self.tbl_comp, 1)
 
         bc = QHBoxLayout()
+        self.btn_add_comp = QPushButton("+ Agregar insumo")
+        self.btn_add_comp.clicked.connect(self._accion_agregar_renglon)
+        self.btn_del_comp = QPushButton("- Quitar renglón")
+        self.btn_del_comp.clicked.connect(self._accion_quitar_renglon)
+        self.btn_normalizar_comp = QPushButton("Normalizar insumos con Apu")
+        self.btn_normalizar_comp.setObjectName("PrimaryBtn")
+        self.btn_normalizar_comp.clicked.connect(self._accion_normalizar_iterativo)
         self.btn_guardar_comp = QPushButton("Guardar componentes")
         self.btn_guardar_comp.clicked.connect(self._accion_guardar_componentes)
         self.btn_validar = QPushButton("Validar borrador")
         self.btn_validar.clicked.connect(self._accion_validar)
         self.btn_exp_xlsx = QPushButton("Exportar Excel Apu")
         self.btn_exp_xlsx.clicked.connect(self._accion_exportar_excel)
-        for b in (self.btn_guardar_comp, self.btn_validar, self.btn_exp_xlsx):
+
+        for b in (
+            self.btn_add_comp, self.btn_del_comp, self.btn_normalizar_comp,
+            self.btn_guardar_comp, self.btn_validar, self.btn_exp_xlsx,
+        ):
             bc.addWidget(b)
         bc.addStretch()
         lc.addLayout(bc)
-        tabs.addTab(w_comp, "Componentes")
+        tabs.addTab(w_comp, "2. Matriz de componentes (iterativa)")
 
-        # Tab Alertas y supuestos
         self.txt_notas = QPlainTextEdit()
         self.txt_notas.setReadOnly(True)
-        tabs.addTab(self.txt_notas, "Alertas y supuestos")
+        tabs.addTab(self.txt_notas, "Alertas, supuestos y log")
 
-        # Tab Normalizar / Crear insumo faltante
-        w_herr = QWidget()
-        lh = QVBoxLayout(w_herr)
-        g_norm = QGroupBox("Normalizar insumo contra catálogo de PU_LAB (sin precios)")
-        ln = QHBoxLayout(g_norm)
-        self.inp_norm = QLineEdit()
-        self.inp_norm.setPlaceholderText("Ej. cemento gris portland...")
-        btn_norm = QPushButton("Normalizar")
-        btn_norm.clicked.connect(self._accion_normalizar)
-        ln.addWidget(self.inp_norm, 1)
-        ln.addWidget(btn_norm)
-        lh.addWidget(g_norm)
-
-        self.txt_norm = QPlainTextEdit()
-        self.txt_norm.setReadOnly(True)
-        self.txt_norm.setMaximumHeight(140)
-        lh.addWidget(self.txt_norm)
-
-        g_fal = QGroupBox("Crear insumo faltante en el laboratorio")
-        ff = QFormLayout(g_fal)
-        self.inp_fal_desc = QLineEdit()
-        self.inp_fal_uni = QLineEdit("pza")
-        self.cmb_fal_tipo = QComboBox()
-        self.cmb_fal_tipo.addItems(TIPOS_COMP_APU)
-        self.inp_fal_just = QLineEdit()
-        self.btn_crear_fal = QPushButton("Registrar insumo faltante")
-        self.btn_crear_fal.clicked.connect(self._accion_crear_faltante)
-        ff.addRow("Descripción:", self.inp_fal_desc)
-        ff.addRow("Unidad:", self.inp_fal_uni)
-        ff.addRow("Tipo:", self.cmb_fal_tipo)
-        ff.addRow("Justificación:", self.inp_fal_just)
-        ff.addRow("", self.btn_crear_fal)
-        lh.addWidget(g_fal)
-        tabs.addTab(w_herr, "Normalizar / Insumo faltante")
-
-        # Aprobación y staging SQL (NUNCA promover --confirmar)
+        # Paso 3: Decisión y staging SQL (nunca escribe en costos_canonico.db)
         foot = QHBoxLayout()
         self.btn_aprobar = QPushButton("Aprobar borrador")
         self.btn_aprobar.clicked.connect(self._accion_aprobar)
@@ -771,11 +852,13 @@ class ApuLabDialog(QDialog):
             if est_stg
             else ("" if stg_db else " · <i>Define PONTEM_STAGING_DB para habilitar staging</i>")
         )
+        n_nuevos = len(self.insumos_nuevos_staging)
+        txt_nuevos = f" · Insumos nuevos → staging: <b>{n_nuevos}</b>" if n_nuevos else ""
 
         if tiene:
             self.lbl_estado.setText(
                 f"Borrador: <b>{codigo}</b> · Clave provisional: <b>{clave}</b> · "
-                f"Estado: <b>{estado or '—'}</b>{txt_stg}"
+                f"Estado: <b>{estado or '—'}</b>{txt_nuevos}{txt_stg}"
             )
             comps = d.get("componentes") or []
             self.model_comp.actualizar(df_componentes_apu(comps))
@@ -784,11 +867,18 @@ class ApuLabDialog(QDialog):
                 notas.append("=== ALERTAS ===\n" + "\n".join(f"- {a}" for a in d["alertas"]))
             if d.get("supuestos"):
                 notas.append("=== SUPUESTOS ===\n" + "\n".join(f"- {s}" for s in d["supuestos"]))
+            if self.insumos_nuevos_staging:
+                notas.append(
+                    "=== INSUMOS NUEVOS REGISTRADOS PARA STAGING ===\n"
+                    + "\n".join(
+                        f"- {x.get('id_temporal', '')} | {x.get('tipo', '')} | "
+                        f"{x.get('descripcion', '')} ({x.get('unidad', '')})"
+                        for x in self.insumos_nuevos_staging
+                    )
+                )
             self.txt_notas.setPlainText("\n\n".join(notas) or "Sin alertas ni supuestos.")
         else:
-            self.lbl_estado.setText(
-                f"Sin borrador generado aún.{txt_stg}"
-            )
+            self.lbl_estado.setText(f"Sin borrador generado aún.{txt_stg}")
             self.model_comp.actualizar(df_componentes_apu([]))
             self.txt_notas.setPlainText("")
 
@@ -797,6 +887,7 @@ class ApuLabDialog(QDialog):
             self.btn_exp_xlsx, self.btn_aprobar, self.btn_rechazar,
         ):
             b.setEnabled(tiene)
+        self.btn_normalizar_comp.setEnabled(self.model_comp.rowCount() > 0)
         self.btn_staging.setEnabled(tiene and estado == "aprobado" and stg_db is not None)
 
     def _correr(self, msg: str, fn: Callable[[], Any], on_ok: Callable[[Any], None]):
@@ -825,6 +916,210 @@ class ApuLabDialog(QDialog):
             self._workers.remove(w)
         w.deleteLater()
 
+    def _accion_agregar_renglon(self):
+        fila = self.model_comp.agregar_fila()
+        self.btn_normalizar_comp.setEnabled(True)
+        col_desc = list(self.model_comp.dataframe().columns).index("descripcion")
+        idx = self.model_comp.index(fila, col_desc)
+        self.tbl_comp.selectRow(fila)
+        self.tbl_comp.setCurrentIndex(idx)
+        self.tbl_comp.edit(idx)
+
+    def _accion_quitar_renglon(self):
+        idx = self.tbl_comp.currentIndex()
+        if idx.isValid():
+            self.model_comp.quitar_fila(idx.row())
+            self.btn_normalizar_comp.setEnabled(self.model_comp.rowCount() > 0)
+
+    def _filas_para_normalizar(self) -> list[int]:
+        """Devuelve índices de filas con texto sin `clave` ni `id_temporal`.
+
+        Si todas ya tienen clave/id_temporal, toma la fila seleccionada para
+        permitir re-normalizarla bajo demanda.
+        """
+        df = self.model_comp.dataframe()
+        pendientes: list[int] = []
+        for i in range(len(df)):
+            fila = df.iloc[i]
+            desc = str(fila.get("descripcion") or "").strip()
+            clave = str(fila.get("clave") or "").strip()
+            id_t = str(fila.get("id_temporal") or "").strip()
+            if desc and not clave and not id_t:
+                pendientes.append(i)
+        if pendientes:
+            return pendientes
+        idx = self.tbl_comp.currentIndex()
+        if idx.isValid() and 0 <= idx.row() < len(df):
+            if str(df.iloc[idx.row()].get("descripcion") or "").strip():
+                return [idx.row()]
+        return []
+
+    def _normalizar_filas_con_fn(
+        self,
+        filas: list[int],
+        *,
+        fn_normalizar: Callable[[str, Optional[str]], dict],
+        fn_crear_faltante: Callable[[str, str, str], dict],
+        guardar_en_lab: bool = True,
+    ) -> dict[str, int]:
+        """Ejecuta el ciclo iterativo de normalización sobre `filas`.
+
+        Reemplaza cada insumo encontrado por su `clave`/`descripcion`/`unidad`
+        real del catálogo, o pregunta si agregar el insumo faltante para staging.
+        """
+        df = self.model_comp.dataframe()
+        resumen = {"normalizados": 0, "nuevos_staging": 0, "omitidos": 0}
+
+        for r in filas:
+            if not (0 <= r < len(df)):
+                continue
+            fila = df.iloc[r]
+            desc = str(fila.get("descripcion") or "").strip()
+            tipo = str(fila.get("tipo") or "material").strip() or "material"
+            uni = str(fila.get("unidad") or "pza").strip() or "pza"
+            if not desc:
+                continue
+
+            resp = fn_normalizar(desc, tipo)
+            cands = ((resp.get("data") or {}).get("candidatos") or []) if resp.get("ok") else []
+
+            accion = "omitir"
+            elegido = None
+            if cands:
+                if self._on_elegir_normalizacion is not None:
+                    accion, elegido = self._on_elegir_normalizacion(desc, tipo, uni, cands)
+                else:
+                    dlg = SeleccionarInsumoApuDialog(
+                        texto_usuario=desc, tipo=tipo, unidad=uni, candidatos=cands, parent=self
+                    )
+                    dlg.exec()
+                    accion, elegido = dlg.accion, dlg.elegido
+            else:
+                accion = "nuevo"
+
+            if accion == "usar" and elegido:
+                self.model_comp.aplicar_normalizacion_en_fila(
+                    r,
+                    clave=str(elegido.get("clave") or ""),
+                    id_temporal="",
+                    descripcion=str(elegido.get("descripcion") or desc),
+                    unidad=str(elegido.get("unidad") or uni),
+                    nota="Normalizado con Apu",
+                    requiere_revision=False,
+                )
+                resumen["normalizados"] += 1
+            elif accion == "nuevo":
+                if self._on_confirmar_faltante is not None:
+                    confirmar = bool(self._on_confirmar_faltante(desc, tipo, uni))
+                else:
+                    r_msg = QMessageBox.question(
+                        self,
+                        "Insumo no encontrado en catálogo",
+                        f"El insumo '{desc}' ({tipo} · {uni}) no existe en el catálogo.\n\n"
+                        "¿Deseas agregarlo como insumo nuevo para enviarlo en el staging SQL?",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.Yes,
+                    )
+                    confirmar = r_msg == QMessageBox.Yes
+
+                if confirmar:
+                    resp_f = fn_crear_faltante(desc, uni, tipo)
+                    if resp_f.get("ok"):
+                        id_temp = str(
+                            (resp_f.get("data") or {}).get("id_temporal")
+                            or f"TMP-NEW-{len(self.insumos_nuevos_staging) + 1:03d}"
+                        )
+                        self.model_comp.aplicar_normalizacion_en_fila(
+                            r,
+                            clave="",
+                            id_temporal=id_temp,
+                            descripcion=desc,
+                            unidad=uni,
+                            nota="Insumo nuevo → staging",
+                            requiere_revision=True,
+                        )
+                        self.insumos_nuevos_staging.append({
+                            "id_temporal": id_temp,
+                            "tipo": tipo,
+                            "descripcion": desc,
+                            "unidad": uni,
+                        })
+                        resumen["nuevos_staging"] += 1
+                    else:
+                        QMessageBox.warning(self, "Insumo faltante", apu_error(resp_f))
+                        resumen["omitidos"] += 1
+                else:
+                    resumen["omitidos"] += 1
+            else:
+                resumen["omitidos"] += 1
+
+        if guardar_en_lab and self._codigo_actual() and (resumen["normalizados"] or resumen["nuevos_staging"]):
+            self._accion_guardar_componentes()
+        return resumen
+
+    def _accion_normalizar_iterativo(self):
+        filas = self._filas_para_normalizar()
+        if not filas:
+            QMessageBox.information(
+                self,
+                "Normalizar con Apu",
+                "Agrega un renglón o escribe una descripción en la tabla para normalizarla con Apu.",
+            )
+            return
+
+        df = self.model_comp.dataframe()
+        consultas = [
+            (
+                r,
+                str(df.iloc[r].get("descripcion") or "").strip(),
+                str(df.iloc[r].get("tipo") or "material").strip() or "material",
+            )
+            for r in filas
+        ]
+
+        def _buscar_todos():
+            return {r: apu_normalizar(desc, tipo=tipo, limite=8) for r, desc, tipo in consultas}
+
+        def _tras_busqueda(resultados_norm: dict[int, dict]):
+            actor = self.inp_actor.text().strip() or "USUARIO"
+            cod = self._codigo_actual() or None
+
+            def _fn_norm(desc: str, tipo: Optional[str]) -> dict:
+                for r_idx, d_txt, _t in consultas:
+                    if d_txt == desc and r_idx in resultados_norm:
+                        return resultados_norm[r_idx]
+                return apu_normalizar(desc, tipo=tipo, limite=8)
+
+            def _fn_crear(desc: str, uni: str, tipo: str) -> dict:
+                return apu_crear_insumo(
+                    desc,
+                    uni,
+                    tipo=tipo,
+                    borrador_codigo=cod,
+                    justificacion="Alta iterativa desde Presupuestos PySide6",
+                    actor=actor,
+                )
+
+            resumen = self._normalizar_filas_con_fn(
+                filas,
+                fn_normalizar=_fn_norm,
+                fn_crear_faltante=_fn_crear,
+                guardar_en_lab=True,
+            )
+            QMessageBox.information(
+                self,
+                "Normalización completada",
+                f"Insumos normalizados: {resumen['normalizados']}\n"
+                f"Insumos nuevos agregados para staging: {resumen['nuevos_staging']}\n"
+                f"Sin cambios: {resumen['omitidos']}",
+            )
+
+        self._correr(
+            f"Normalizando {len(filas)} insumo(s) con Apu...",
+            _buscar_todos,
+            _tras_busqueda,
+        )
+
     def _accion_generar(self):
         concepto = self.inp_concepto.text().strip()
         unidad = self.inp_unidad.text().strip() or "m2"
@@ -832,7 +1127,7 @@ class ApuLabDialog(QDialog):
         if not concepto:
             return
         self._correr(
-            "Generando borrador...",
+            "Generando propuesta con Apu...",
             lambda: apu_generar(concepto, unidad, alcance),
             self._manejar_resp_borrador,
         )
@@ -841,7 +1136,7 @@ class ApuLabDialog(QDialog):
         cod = self._codigo_actual()
         if not cod:
             return
-        self._correr("Recargando...", lambda: apu_obtener(cod), self._manejar_resp_borrador)
+        self._correr("Recargando borrador...", lambda: apu_obtener(cod), self._manejar_resp_borrador)
 
     def _manejar_resp_borrador(self, resp: dict):
         if resp.get("ok"):
@@ -858,7 +1153,7 @@ class ApuLabDialog(QDialog):
         nuevos = componentes_desde_df(self.model_comp.dataframe(), orig)
         actor = self.inp_actor.text().strip() or "USUARIO"
         self._correr(
-            "Guardando componentes...",
+            "Guardando componentes en Apu...",
             lambda: apu_editar_componentes(cod, nuevos, actor=actor),
             self._manejar_resp_borrador,
         )
@@ -870,11 +1165,24 @@ class ApuLabDialog(QDialog):
 
         def _ok(resp: dict):
             if resp.get("ok"):
-                QMessageBox.information(self, "Validación Apu", f"Borrador {cod} válido.")
+                data = resp.get("data") or {}
+                bloqueos = data.get("bloqueos") or []
+                advs = data.get("advertencias") or []
+                if data.get("valido", True) and not bloqueos:
+                    msg = f"Borrador {cod} válido."
+                    if advs:
+                        msg += "\n\nAdvertencias:\n- " + "\n- ".join(str(a) for a in advs)
+                    QMessageBox.information(self, "Validación Apu", msg)
+                else:
+                    QMessageBox.warning(
+                        self,
+                        "Validación Apu",
+                        "Bloqueos:\n- " + "\n- ".join(str(b) for b in bloqueos),
+                    )
             else:
                 QMessageBox.warning(self, "Validación Apu", apu_error(resp))
 
-        self._correr("Validando...", lambda: apu_validar(cod), _ok)
+        self._correr("Validando borrador...", lambda: apu_validar(cod), _ok)
 
     def _accion_exportar_excel(self):
         cod = self._codigo_actual()
@@ -890,49 +1198,7 @@ class ApuLabDialog(QDialog):
             else:
                 QMessageBox.warning(self, "Exportar Excel Apu", apu_error(resp))
 
-        self._correr("Exportando...", lambda: apu_exportar_excel(cod, salida=ruta), _ok)
-
-    def _accion_normalizar(self):
-        txt = self.inp_norm.text().strip()
-        if not txt:
-            return
-
-        def _ok(resp: dict):
-            if resp.get("ok"):
-                cands = (resp.get("data") or {}).get("candidatos") or []
-                lineas = [
-                    f"{c.get('clave', '—')} | {c.get('unidad', '')} | {c.get('descripcion', '')}"
-                    for c in cands
-                ]
-                self.txt_norm.setPlainText("\n".join(lineas) or "Sin candidatos.")
-            else:
-                self.txt_norm.setPlainText(apu_error(resp))
-
-        self._correr("Normalizando...", lambda: apu_normalizar(txt), _ok)
-
-    def _accion_crear_faltante(self):
-        desc = self.inp_fal_desc.text().strip()
-        uni = self.inp_fal_uni.text().strip() or "pza"
-        tipo = self.cmb_fal_tipo.currentText()
-        just = self.inp_fal_just.text().strip()
-        actor = self.inp_actor.text().strip() or "USUARIO"
-        if not desc:
-            return
-
-        def _ok(resp: dict):
-            if resp.get("ok"):
-                QMessageBox.information(self, "Insumo faltante", f"Registrado: {resp.get('data')}")
-            else:
-                QMessageBox.warning(self, "Insumo faltante", apu_error(resp))
-
-        self._correr(
-            "Registrando insumo...",
-            lambda: apu_crear_insumo(
-                desc, uni, tipo=tipo, borrador_codigo=self._codigo_actual() or None,
-                justificacion=just or None, actor=actor,
-            ),
-            _ok,
-        )
+        self._correr("Exportando Excel...", lambda: apu_exportar_excel(cod, salida=ruta), _ok)
 
     def _accion_aprobar(self):
         cod = self._codigo_actual()
@@ -940,7 +1206,7 @@ class ApuLabDialog(QDialog):
             return
         actor = self.inp_actor.text().strip() or "USUARIO"
         self._correr(
-            "Aprobando...",
+            "Aprobando borrador...",
             lambda: apu_aprobar(cod, revisado_por=actor, aprobado_por=actor),
             self._manejar_resp_borrador,
         )
@@ -951,7 +1217,7 @@ class ApuLabDialog(QDialog):
             return
         actor = self.inp_actor.text().strip() or "USUARIO"
         self._correr(
-            "Rechazando...",
+            "Rechazando borrador...",
             lambda: apu_rechazar(cod, motivo="Rechazado desde PySide6", actor=actor),
             self._manejar_resp_borrador,
         )
@@ -960,6 +1226,9 @@ class ApuLabDialog(QDialog):
         if not self.datos_borrador:
             return
         actor = self.inp_actor.text().strip() or "USUARIO"
+        borrador_envio = dict(self.datos_borrador)
+        if self.insumos_nuevos_staging:
+            borrador_envio["insumos_nuevos_staging"] = list(self.insumos_nuevos_staging)
 
         def _ok(res: dict):
             if res.get("ok"):
@@ -967,16 +1236,16 @@ class ApuLabDialog(QDialog):
                     self,
                     "Promovido a staging SQL",
                     f"Borrador {self._codigo_actual()} enviado a staging ({res.get('via')}).\n"
-                    "Costeo validará e importará a costos_canonico.db.",
+                    "Costeo validará e importará el APU y sus insumos nuevos a costos_canonico.db.",
                 )
                 self._pintar_borrador()
             else:
                 QMessageBox.warning(self, "Staging SQL", str(res.get("error") or "Error desconocido"))
 
         self._correr(
-            "Promoviendo a staging...",
+            "Promoviendo a staging SQL...",
             lambda: promover_borrador_a_staging(
-                self.datos_borrador,
+                borrador_envio,
                 aprobado_por=actor,
                 staging_db=self.staging_db,
             ),
