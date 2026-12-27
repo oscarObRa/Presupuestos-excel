@@ -24,10 +24,12 @@ from src.sesion_service import (  # noqa: E402
     cargar_sesion_proyecto,
     componentes_desde_df,
     df_componentes_apu,
+    eliminar_proyecto_reciente,
     exportar_entregables,
     generar_borrador_propuesta,
     guardar_apu_en_correcciones,
     guardar_sesion_proyecto,
+    limpiar_proyectos_recientes,
     lineas_desde_tabla_apu,
     listar_proyectos_recientes,
     recomparar_sesion,
@@ -188,6 +190,13 @@ def test_persistencia_sesion_y_recientes():
         recs = listar_proyectos_recientes(ruta_indice=idx)
         check(len(recs) == 1 and recs[0]["nombre"] == "Obra Demo v2",
               f"recientes deduplica por ruta y promueve el más reciente: {recs}")
+        eliminar_proyecto_reciente(guardada, ruta_indice=idx)
+        check(listar_proyectos_recientes(ruta_indice=idx) == [],
+              "eliminar_proyecto_reciente quita el elemento")
+        registrar_proyecto_reciente(guardada, nombre="Obra Demo", ruta_indice=idx)
+        limpiar_proyectos_recientes(ruta_indice=idx)
+        check(listar_proyectos_recientes(ruta_indice=idx) == [],
+              "limpiar_proyectos_recientes vacía el historial")
 
 
 def main():

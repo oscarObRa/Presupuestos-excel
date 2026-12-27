@@ -53,6 +53,7 @@ from src.apu_headless_client import (
     editar_componentes as apu_editar_componentes,
     exportar_excel as apu_exportar_excel,
     generar as apu_generar,
+    listar as apu_listar,
     mensaje_error as apu_error,
     normalizar as apu_normalizar,
     obtener as apu_obtener,
@@ -715,29 +716,33 @@ class ApuLabDialog(QDialog):
         self.datos_borrador: Optional[dict[str, Any]] = dict(datos_borrador) if datos_borrador else None
         self.staging_db = staging_db
         self.insumos_nuevos_staging: list[dict[str, Any]] = []
+        self.ultima_validacion: Optional[dict[str, Any]] = None
+        self._modificado_sin_verificar: bool = False
         self._on_elegir_normalizacion = on_elegir_normalizacion
         self._on_confirmar_faltante = on_confirmar_faltante
         self._workers: list[FuncionWorker] = []
 
-        self.setWindowTitle(f"Completar con Apu (PU_LAB) · {resultado.get('id_entrada', token)}")
-        self.resize(1080, 720)
+        self.setWindowTitle(f"Crear / verificar PU con Apu (PU_LAB) · {resultado.get('id_entrada', token)}")
+        self.resize(1100, 760)
         self._construir_ui()
         self._pintar_borrador()
 
     def _construir_ui(self):
         lay = QVBoxLayout(self)
 
-        # Paso 1: Solicitud a Apu
-        box_req = QGroupBox("1. Propuesta de Apu (PU_LAB)")
-        lr = QHBoxLayout(box_req)
+        # Paso 1: Solicitud a Apu o reapertura de borrador existente
+        box_req = QGroupBox("1. Crear propuesta con Apu o abrir borrador para verificar / corregir")
+        lr_v = QVBoxLayout(box_req)
+        lr = QHBoxLayout()
         self.inp_concepto = QLineEdit(str(self.resultado.get("concepto_entrada") or ""))
+        self.inp_concepto.setPlaceholderText("Describe el concepto para generar su APU...")
         self.inp_unidad = QLineEdit(str(self.resultado.get("unidad_entrada") or "m2"))
         self.inp_unidad.setMaximumWidth(80)
         self.cmb_alcance = QComboBox()
         for k, txt in ALCANCES_APU.items():
             self.cmb_alcance.addItem(txt, k)
         self.inp_actor = QLineEdit("USUARIO")
-        self.inp_actor.setMaximumWidth(130)
+        self.inp_actor.setMaximumWidth(120)
         self.btn_generar = QPushButton("Generar propuesta con Apu")
         self.btn_generar.setObjectName("PrimaryBtn")
         self.btn_generar.clicked.connect(self._accion_generar)
@@ -753,6 +758,22 @@ class ApuLabDialog(QDialog):
         lr.addWidget(self.inp_actor)
         lr.addWidget(self.btn_generar)
         lr.addWidget(self.btn_recargar)
+        lr_v.addLayout(lr)
+
+        # Reabrir cualquier borrador existente en PU_LAB para volver a verificarlo
+        lr2 = QHBoxLayout()
+        self.cmb_borradores_lab = QComboBox()
+        self.cmb_borradores_lab.setPlaceholderText("Borradores existentes en PU_LAB...")
+        self.btn_listar_lab = QPushButton("Listar borradores de Apu")
+        self.btn_listar_lab.clicked.connect(self._accion_listar_borradores)
+        self.btn_abrir_borrador_lab = QPushButton("Abrir borrador seleccionado")
+        self.btn_abrir_borrador_lab.setEnabled(False)
+        self.btn_abrir_borrador_lab.clicked.connect(self._accion_abrir_borrador_seleccionado)
+        lr2.addWidget(QLabel("Volver a verificar un borrador:"))
+        lr2.addWidget(self.cmb_borradores_lab, 1)
+        lr2.addWidget(self.btn_listar_lab)
+        lr2.addWidget(self.btn_abrir_borrador_lab)
+        lr_v.addLayout(lr2)
         lay.addWidget(box_req)
 
         # Estado del borrador + leyenda visual
@@ -762,7 +783,7 @@ class ApuLabDialog(QDialog):
         )
         lay.addWidget(self.lbl_estado)
 
-        # Paso 2: Matriz editable e iterativa + alertas
+        # Paso 2: Matriz editable e iterativa + panel persistente de verificación
         tabs = QTabWidget()
         lay.addWidget(tabs, 1)
 
@@ -770,8 +791,9 @@ class ApuLabDialog(QDialog):
         lc = QVBoxLayout(w_comp)
 
         lbl_ayuda = QLabel(
-            "Edita directamente en el cuadro o agrega renglones (ej. <i>concreto de 250</i>) y pulsa "
-            "<b>Normalizar insumos con Apu</b> para sustituirlos por insumos reales del catálogo. "
+            "Ciclo iterativo: <b>1)</b> Edita o agrega renglones (ej. <i>concreto de 250</i>) · "
+            "<b>2)</b> Pulsa <b>Normalizar insumos con Apu</b> (sustituye por clave real o pregunta si agregar faltante a staging) · "
+            "<b>3)</b> Pulsa <b>Guardar y verificar borrador</b> cuantas veces necesites hasta dejarlo sin bloqueos. "
             "Verde = insumo real · Ámbar = pendiente de normalizar · Azul = insumo nuevo para staging."
         )
         lbl_ayuda.setWordWrap(True)
@@ -779,13 +801,14 @@ class ApuLabDialog(QDialog):
         lc.addWidget(lbl_ayuda)
 
         self.model_comp = ComponentesApuModel(parent=self)
+        self.model_comp.celda_editada.connect(self._marcar_modificado)
         self.tbl_comp = QTableView()
         self.tbl_comp.setModel(self.model_comp)
         self.tbl_comp.setSelectionBehavior(QTableView.SelectRows)
         self.tbl_comp.setSelectionMode(QTableView.SingleSelection)
         self.tbl_comp.setAlternatingRowColors(True)
         self.tbl_comp.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        lc.addWidget(self.tbl_comp, 1)
+        lc.addWidget(self.tbl_comp, 3)
 
         bc = QHBoxLayout()
         self.btn_add_comp = QPushButton("+ Agregar insumo")
@@ -795,9 +818,9 @@ class ApuLabDialog(QDialog):
         self.btn_normalizar_comp = QPushButton("Normalizar insumos con Apu")
         self.btn_normalizar_comp.setObjectName("PrimaryBtn")
         self.btn_normalizar_comp.clicked.connect(self._accion_normalizar_iterativo)
-        self.btn_guardar_comp = QPushButton("Guardar componentes")
-        self.btn_guardar_comp.clicked.connect(self._accion_guardar_componentes)
-        self.btn_validar = QPushButton("Validar borrador")
+        self.btn_guardar_comp = QPushButton("Guardar y verificar borrador")
+        self.btn_guardar_comp.clicked.connect(self._accion_guardar_y_verificar)
+        self.btn_validar = QPushButton("Solo verificar ahora")
         self.btn_validar.clicked.connect(self._accion_validar)
         self.btn_exp_xlsx = QPushButton("Exportar Excel Apu")
         self.btn_exp_xlsx.clicked.connect(self._accion_exportar_excel)
@@ -809,11 +832,25 @@ class ApuLabDialog(QDialog):
             bc.addWidget(b)
         bc.addStretch()
         lc.addLayout(bc)
-        tabs.addTab(w_comp, "2. Matriz de componentes (iterativa)")
+
+        # Panel visible y persistente de verificación (bloqueos, advertencias y pre-promoción)
+        box_val = QGroupBox("Resultado de verificación del APU (se conserva mientras corriges)")
+        lv = QVBoxLayout(box_val)
+        lv.setContentsMargins(8, 6, 8, 6)
+        self.lbl_val_apu = QLabel("Aún no se ha verificado este borrador.")
+        self.lbl_val_apu.setStyleSheet("color:#486581; font-weight:bold;")
+        self.txt_val_apu = QPlainTextEdit()
+        self.txt_val_apu.setReadOnly(True)
+        self.txt_val_apu.setMaximumHeight(115)
+        lv.addWidget(self.lbl_val_apu)
+        lv.addWidget(self.txt_val_apu)
+        lc.addWidget(box_val, 1)
+
+        tabs.addTab(w_comp, "2. Matriz de componentes y verificación")
 
         self.txt_notas = QPlainTextEdit()
         self.txt_notas.setReadOnly(True)
-        tabs.addTab(self.txt_notas, "Alertas, supuestos y log")
+        tabs.addTab(self.txt_notas, "Alertas, supuestos e insumos nuevos")
 
         # Paso 3: Decisión y staging SQL (nunca escribe en costos_canonico.db)
         foot = QHBoxLayout()
@@ -916,9 +953,56 @@ class ApuLabDialog(QDialog):
             self._workers.remove(w)
         w.deleteLater()
 
+    def _marcar_modificado(self, *_args):
+        self._modificado_sin_verificar = True
+        self.lbl_val_apu.setText(
+            "⚠ Matriz modificada — pulsa 'Guardar y verificar borrador' para volver a validar."
+        )
+        self.lbl_val_apu.setStyleSheet("color:#B26A00; font-weight:bold;")
+
+    def _pintar_validacion(self, resp: dict):
+        if not resp.get("ok"):
+            err = apu_error(resp)
+            self.lbl_val_apu.setText(f"✗ Error al verificar: {err}")
+            self.lbl_val_apu.setStyleSheet("color:#C62828; font-weight:bold;")
+            self.txt_val_apu.setPlainText(err)
+            return
+        data = resp.get("data") or {}
+        self.ultima_validacion = data
+        self._modificado_sin_verificar = False
+        bloqueos = data.get("bloqueos") or []
+        advs = data.get("advertencias") or []
+        pre = data.get("pre_promocion") or {}
+        pre_errs = pre.get("errores") or []
+        pre_advs = pre.get("advertencias") or []
+
+        lineas: list[str] = []
+        for b in bloqueos:
+            lineas.append(f"[BLOQUEO] {b}")
+        for e in pre_errs:
+            lineas.append(f"[PRE-PROMOCIÓN] {e}")
+        for a in advs:
+            lineas.append(f"[ADVERTENCIA] {a}")
+        for pa in pre_advs:
+            lineas.append(f"[AVISO PRE-PROMOCIÓN] {pa}")
+
+        valido = bool(data.get("valido", True)) and not bloqueos and not pre_errs
+        if valido:
+            self.lbl_val_apu.setText(
+                f"✓ Verificado sin bloqueos ({len(advs) + len(pre_advs)} advertencia(s)) — listo para aprobar o seguir corrigiendo."
+            )
+            self.lbl_val_apu.setStyleSheet("color:#2E7D32; font-weight:bold;")
+        else:
+            self.lbl_val_apu.setText(
+                f"✗ Requiere corrección: {len(bloqueos) + len(pre_errs)} bloqueo(s), {len(advs) + len(pre_advs)} advertencia(s)."
+            )
+            self.lbl_val_apu.setStyleSheet("color:#C62828; font-weight:bold;")
+        self.txt_val_apu.setPlainText("\n".join(lineas) or "Sin bloqueos ni advertencias.")
+
     def _accion_agregar_renglon(self):
         fila = self.model_comp.agregar_fila()
         self.btn_normalizar_comp.setEnabled(True)
+        self._marcar_modificado()
         col_desc = list(self.model_comp.dataframe().columns).index("descripcion")
         idx = self.model_comp.index(fila, col_desc)
         self.tbl_comp.selectRow(fila)
@@ -930,6 +1014,7 @@ class ApuLabDialog(QDialog):
         if idx.isValid():
             self.model_comp.quitar_fila(idx.row())
             self.btn_normalizar_comp.setEnabled(self.model_comp.rowCount() > 0)
+            self._marcar_modificado()
 
     def _filas_para_normalizar(self) -> list[int]:
         """Devuelve índices de filas con texto sin `clave` ni `id_temporal`.
@@ -1054,7 +1139,7 @@ class ApuLabDialog(QDialog):
                 resumen["omitidos"] += 1
 
         if guardar_en_lab and self._codigo_actual() and (resumen["normalizados"] or resumen["nuevos_staging"]):
-            self._accion_guardar_componentes()
+            self._accion_guardar_y_verificar()
         return resumen
 
     def _accion_normalizar_iterativo(self):
@@ -1120,23 +1205,57 @@ class ApuLabDialog(QDialog):
             _tras_busqueda,
         )
 
+    def _accion_listar_borradores(self):
+        def _ok(resp: dict):
+            if not resp.get("ok"):
+                QMessageBox.warning(self, "Borradores de Apu", apu_error(resp))
+                return
+            data = resp.get("data") or {}
+            items = data.get("borradores") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+            self.cmb_borradores_lab.clear()
+            for b in items or []:
+                if not isinstance(b, dict):
+                    continue
+                cod = str(b.get("borrador_codigo") or b.get("codigo") or "").strip()
+                if not cod:
+                    continue
+                est = str(b.get("estado") or "")
+                desc = str(b.get("concepto") or b.get("descripcion") or "")[:65]
+                self.cmb_borradores_lab.addItem(f"{cod} [{est}] · {desc}", cod)
+            self.btn_abrir_borrador_lab.setEnabled(self.cmb_borradores_lab.count() > 0)
+            if self.cmb_borradores_lab.count() == 0:
+                QMessageBox.information(self, "Borradores de Apu", "No hay borradores guardados en PU_LAB todavía.")
+
+        self._correr("Listando borradores en PU_LAB...", lambda: apu_listar(limite=50), _ok)
+
+    def _accion_abrir_borrador_seleccionado(self):
+        cod = self.cmb_borradores_lab.currentData()
+        if not cod:
+            return
+        self._correr(
+            f"Abriendo borrador {cod}...",
+            lambda: apu_obtener(str(cod)),
+            self._manejar_resp_borrador_y_verificar,
+        )
+
     def _accion_generar(self):
         concepto = self.inp_concepto.text().strip()
         unidad = self.inp_unidad.text().strip() or "m2"
         alcance = self.cmb_alcance.currentData() or "ambiguo"
         if not concepto:
+            QMessageBox.warning(self, "Apu", "Escribe la descripción del concepto para generar su APU.")
             return
         self._correr(
             "Generando propuesta con Apu...",
             lambda: apu_generar(concepto, unidad, alcance),
-            self._manejar_resp_borrador,
+            self._manejar_resp_borrador_y_verificar,
         )
 
     def _accion_recargar(self):
         cod = self._codigo_actual()
         if not cod:
             return
-        self._correr("Recargando borrador...", lambda: apu_obtener(cod), self._manejar_resp_borrador)
+        self._correr("Recargando borrador...", lambda: apu_obtener(cod), self._manejar_resp_borrador_y_verificar)
 
     def _manejar_resp_borrador(self, resp: dict):
         if resp.get("ok"):
@@ -1145,44 +1264,48 @@ class ApuLabDialog(QDialog):
         else:
             QMessageBox.warning(self, "Apu", apu_error(resp))
 
-    def _accion_guardar_componentes(self):
+    def _manejar_resp_borrador_y_verificar(self, resp: dict):
+        if not resp.get("ok"):
+            QMessageBox.warning(self, "Apu", apu_error(resp))
+            return
+        self.datos_borrador = resp.get("data") or {}
+        self._pintar_borrador()
+        cod = self._codigo_actual()
+        if cod:
+            self._correr("Verificando borrador en Apu...", lambda: apu_validar(cod), self._pintar_validacion)
+
+    def _accion_guardar_y_verificar(self):
         cod = self._codigo_actual()
         if not cod:
             return
         orig = (self.datos_borrador or {}).get("componentes") or []
         nuevos = componentes_desde_df(self.model_comp.dataframe(), orig)
         actor = self.inp_actor.text().strip() or "USUARIO"
-        self._correr(
-            "Guardando componentes en Apu...",
-            lambda: apu_editar_componentes(cod, nuevos, actor=actor),
-            self._manejar_resp_borrador,
-        )
+
+        def _guardar_y_validar():
+            r_ed = apu_editar_componentes(cod, nuevos, actor=actor)
+            if not r_ed.get("ok"):
+                return {"editar": r_ed, "validar": None}
+            r_val = apu_validar(cod)
+            return {"editar": r_ed, "validar": r_val}
+
+        def _ok(pack: dict):
+            r_ed = pack["editar"]
+            if not r_ed.get("ok"):
+                QMessageBox.warning(self, "Guardar componentes", apu_error(r_ed))
+                return
+            self.datos_borrador = r_ed.get("data") or self.datos_borrador
+            self._pintar_borrador()
+            if pack["validar"] is not None:
+                self._pintar_validacion(pack["validar"])
+
+        self._correr("Guardando y verificando borrador...", _guardar_y_validar, _ok)
 
     def _accion_validar(self):
         cod = self._codigo_actual()
         if not cod:
             return
-
-        def _ok(resp: dict):
-            if resp.get("ok"):
-                data = resp.get("data") or {}
-                bloqueos = data.get("bloqueos") or []
-                advs = data.get("advertencias") or []
-                if data.get("valido", True) and not bloqueos:
-                    msg = f"Borrador {cod} válido."
-                    if advs:
-                        msg += "\n\nAdvertencias:\n- " + "\n- ".join(str(a) for a in advs)
-                    QMessageBox.information(self, "Validación Apu", msg)
-                else:
-                    QMessageBox.warning(
-                        self,
-                        "Validación Apu",
-                        "Bloqueos:\n- " + "\n- ".join(str(b) for b in bloqueos),
-                    )
-            else:
-                QMessageBox.warning(self, "Validación Apu", apu_error(resp))
-
-        self._correr("Validando borrador...", lambda: apu_validar(cod), _ok)
+        self._correr("Verificando borrador...", lambda: apu_validar(cod), self._pintar_validacion)
 
     def _accion_exportar_excel(self):
         cod = self._codigo_actual()

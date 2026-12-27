@@ -725,3 +725,31 @@ def registrar_proyecto_reciente(
     nuevos = [entrada] + actuales[: max(1, limite - 1)]
     _escribir_json_atomico(indice, {"version": 1, "recientes": nuevos})
     return nuevos
+
+
+def eliminar_proyecto_reciente(
+    ruta_archivo: str | Path,
+    *,
+    ruta_indice: Optional[str | Path] = None,
+) -> list[dict[str, str]]:
+    """Elimina una ruta de la lista de proyectos recientes."""
+    indice = Path(ruta_indice) if ruta_indice else _ARCHIVO_RECIENTES
+    objetivo = str(Path(ruta_archivo).resolve()).lower()
+    actuales = listar_proyectos_recientes(indice, limite=100)
+    restantes = [
+        x for x in actuales
+        if str(Path(str(x.get("ruta", ""))).resolve()).lower() != objetivo
+        and str(x.get("ruta", "")).lower() != str(ruta_archivo).lower()
+    ]
+    _escribir_json_atomico(indice, {"version": 1, "recientes": restantes})
+    return restantes
+
+
+def limpiar_proyectos_recientes(
+    *,
+    ruta_indice: Optional[str | Path] = None,
+) -> list[dict[str, str]]:
+    """Vacía la lista de proyectos recientes."""
+    indice = Path(ruta_indice) if ruta_indice else _ARCHIVO_RECIENTES
+    _escribir_json_atomico(indice, {"version": 1, "recientes": []})
+    return []

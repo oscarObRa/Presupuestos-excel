@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-24 (B-08, B-09, B-14, Staging SQL, Portada A:Q, E2E y cliente PySide6 base cerrados en este repo)
+**Creado:** 2026-11-26 · **Última actualización:** 2026-12-26 (B-45 registrado durante pruebas en vivo de PySide6)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -88,6 +88,7 @@ la especificación funcional o aquí, no existe.
 | B-42 | **[Calidad] Suite E2E autocontenida del flujo completo** | `HECHO` | implementado 2026-12-24; `tests/test_e2e_presupuesto.py` registrado en `tests/run_all.py` |
 | B-43 | **[Diseño] Alinear `Portada` a retícula 17 cols `A:Q` (`docs/ADN_ICEL.md`)** | `HECHO` | implementado 2026-12-24; `constructor.escribir_portada`, `validador.py`, `PLAN_WORKBENCH.md` retirado |
 | B-44 | **[Fase 4] Cliente de escritorio PySide6 completo sobre `sesion_service.py`** | `HECHO` | implementado 2026-12-24; `desktop_app.py`, `src/ui_qt/` (flujo guiado en 5 pasos sin botones repetidos, sesiones `.pontem.json` + recientes, arrastrar y soltar, diálogos APU B-21, Catálogo/Aliases B-18, Locales y Apu `PU_LAB` + staging), `tests/test_ui_qt.py` y `tests/test_ui_qt_pytest.py` (`pytest-qt`) |
+| B-45 | **[PySide6 · Pruebas] Proyectos recientes (doble clic real + borrar) y re-ejecutar IA al abrir** | `HECHO` | implementado 2026-12-26; doble clic usando `QListWidgetItem`, botones `Quitar reciente`/`Limpiar recientes`, botón destacado `Crear / editar PU con Apu` en 2 filas sin recorte y panel persistente de verificación/re-verificación en `ApuLabDialog` |
 
 ---
 
@@ -1194,6 +1195,26 @@ migración sin fricción:
   delgada.
 - Ejecutar la migración a PySide6 (Fase 4) una vez cerrados B-28..B-39,
   `costos_staging.db` (Fase 2) y validación con presupuestos reales (Fase 3).
+
+---
+
+### B-45 · [PySide6 · Pruebas] Proyectos recientes (doble clic + borrar) y re-ejecutar IA al abrir — `HECHO`
+
+**Hallazgo en prueba manual (2026-12-26).** Reportado durante las pruebas del
+cliente de escritorio PySide6:
+
+1. **Proyectos recientes en `1. Proyecto`:**
+   - Debe abrir el proyecto de forma confiable con **doble clic** sobre el
+     elemento de la lista (revisar por qué falló o no disparó la carga en la
+     prueba en vivo; si no aporta utilidad real, retirar la lista).
+   - Debe existir una forma clara de **borrar** proyectos recientes
+     (seleccionado o limpiar historial) en `datos_locales/recientes.json`.
+2. **Re-ejecutar IA al abrir un proyecto reciente o sesión guardada:**
+   - Una vez abierto un proyecto desde recientes (`.xlsx` o `.pontem.json`),
+     debe poder **volverse a correr con IA** sobre los conceptos pendientes sin
+     quedar bloqueado (asegurar que `cost_client`, `matcher` y el botón
+     `Consultar IA (pendientes)` queden activos, y considerar si al abrir un
+     reciente `.xlsx` aplica la casilla de IA automática).
 
 ---
 

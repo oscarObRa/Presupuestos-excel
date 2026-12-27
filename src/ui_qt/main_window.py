@@ -78,9 +78,11 @@ from src.sesion_service import (
     calcular_estado_sesion,
     cargar_sesion_proyecto,
     crear_matcher_con_locales,
+    eliminar_proyecto_reciente,
     generar_borrador_propuesta,
     guardar_apu_en_correcciones,
     guardar_sesion_proyecto,
+    limpiar_proyectos_recientes,
     listar_proyectos_recientes,
     recomparar_sesion,
     registrar_proyecto_reciente,
@@ -147,6 +149,14 @@ QPushButton#PrimaryBtn {
 }
 QPushButton#PrimaryBtn:hover { background: #1E40AF; }
 QPushButton#PrimaryBtn:disabled { background: #93C5FD; border-color: #93C5FD; color: #FFFFFF; }
+QPushButton#AccentBtn {
+    background: #0F766E;
+    color: #FFFFFF;
+    border-color: #115E59;
+    font-weight: bold;
+}
+QPushButton#AccentBtn:hover { background: #115E59; }
+QPushButton#AccentBtn:disabled { background: #99F6E4; border-color: #99F6E4; color: #FFFFFF; }
 QTabWidget::pane { border: 1px solid #D5DCE4; background: #F5F7FA; border-radius: 4px; }
 QTabBar::tab {
     padding: 8px 16px;
@@ -424,16 +434,22 @@ class MainWindow(QMainWindow):
         ld.addWidget(lbl_drop)
         col_der.addWidget(g_drop)
 
-        g_rec = QGroupBox("Proyectos recientes")
+        g_rec = QGroupBox("Proyectos recientes (doble clic para abrir)")
         lr = QVBoxLayout(g_rec)
         self.lst_recientes = QListWidget()
         self.lst_recientes.itemDoubleClicked.connect(self._accion_abrir_reciente)
         lr.addWidget(self.lst_recientes, 1)
         row_r = QHBoxLayout()
-        self.btn_abrir_reciente = QPushButton("Abrir reciente seleccionado")
-        self.btn_abrir_reciente.clicked.connect(self._accion_abrir_reciente)
-        row_r.addStretch()
+        self.btn_abrir_reciente = QPushButton("Abrir reciente")
+        self.btn_abrir_reciente.clicked.connect(lambda: self._accion_abrir_reciente())
+        self.btn_quitar_reciente = QPushButton("Quitar reciente")
+        self.btn_quitar_reciente.clicked.connect(self._accion_quitar_reciente)
+        self.btn_limpiar_recientes = QPushButton("Limpiar recientes")
+        self.btn_limpiar_recientes.clicked.connect(self._accion_limpiar_recientes)
         row_r.addWidget(self.btn_abrir_reciente)
+        row_r.addWidget(self.btn_quitar_reciente)
+        row_r.addStretch()
+        row_r.addWidget(self.btn_limpiar_recientes)
         lr.addLayout(row_r)
         col_der.addWidget(g_rec, 1)
 
@@ -529,15 +545,33 @@ class MainWindow(QMainWindow):
         split_rev.setSizes([380, 190])
         lay.addWidget(split_rev, 1)
 
-        acc = QHBoxLayout()
+        # Dos filas compactas de acciones para que ningún botón se corte a la derecha
+        acc1 = QHBoxLayout()
         self.btn_elegir_cand = QPushButton("Elegir opción sugerida")
         self.btn_elegir_cand.setObjectName("PrimaryBtn")
         self.btn_elegir_cand.setEnabled(False)
         self.btn_elegir_cand.clicked.connect(self._accion_elegir_candidato_inline)
-        self.btn_abrir_apu_modal = QPushButton("Abrir APU")
-        self.btn_abrir_apu_modal.clicked.connect(self._accion_abrir_apu_modal)
+
+        self.btn_apu_lab = QPushButton("Crear / editar PU con Apu")
+        self.btn_apu_lab.setObjectName("AccentBtn")
+        self.btn_apu_lab.setToolTip(
+            "Genera un PU nuevo con Apu (PU_LAB), normaliza insumos o reabre un borrador para verificarlo y corregirlo."
+        )
+        self.btn_apu_lab.clicked.connect(self._accion_completar_apu)
+
         self.btn_catalogo = QPushButton("Buscar en catálogo / Alias")
         self.btn_catalogo.clicked.connect(self._accion_catalogo_dialog)
+        self.btn_abrir_apu_modal = QPushButton("Abrir APU")
+        self.btn_abrir_apu_modal.clicked.connect(self._accion_abrir_apu_modal)
+
+        for b in (
+            self.btn_elegir_cand, self.btn_apu_lab, self.btn_catalogo, self.btn_abrir_apu_modal,
+        ):
+            acc1.addWidget(b)
+        acc1.addStretch()
+        lay.addLayout(acc1)
+
+        acc2 = QHBoxLayout()
         self.btn_ok = QPushButton("Marcar confirmado")
         self.btn_ok.clicked.connect(lambda: self._accion_fila_rev(estado="confirmado"))
         self.btn_pend = QPushButton("Volver a pendientes")
@@ -548,17 +582,11 @@ class MainWindow(QMainWindow):
         )
         self.btn_reset = QPushButton("Restaurar automático")
         self.btn_reset.clicked.connect(self._accion_reset_fila)
-        self.btn_apu_lab = QPushButton("Completar con Apu (PU_LAB)")
-        self.btn_apu_lab.clicked.connect(self._accion_completar_apu)
 
-        for b in (
-            self.btn_elegir_cand, self.btn_abrir_apu_modal, self.btn_catalogo,
-            self.btn_ok, self.btn_pend, self.btn_quitar, self.btn_reset,
-            self.btn_apu_lab,
-        ):
-            acc.addWidget(b)
-        acc.addStretch()
-        lay.addLayout(acc)
+        for b in (self.btn_ok, self.btn_pend, self.btn_quitar, self.btn_reset):
+            acc2.addWidget(b)
+        acc2.addStretch()
+        lay.addLayout(acc2)
 
         self.tabs.addTab(w, "2. Revisión")
 
@@ -1106,19 +1134,44 @@ class MainWindow(QMainWindow):
             li.setData(Qt.UserRole, item)
             self.lst_recientes.addItem(li)
 
-    def _accion_abrir_reciente(self, _item=None):
-        actual = self.lst_recientes.currentItem()
+    def _accion_abrir_reciente(self, item=None):
+        actual = item if isinstance(item, QListWidgetItem) else self.lst_recientes.currentItem()
         if actual is None:
             return
         info = actual.data(Qt.UserRole) or {}
         ruta = Path(str(info.get("ruta") or ""))
         if not ruta.exists():
-            QMessageBox.warning(self, "Proyecto reciente", f"El archivo ya no existe:\n{ruta}")
+            r_del = QMessageBox.question(
+                self,
+                "Proyecto reciente no encontrado",
+                f"El archivo ya no existe:\n{ruta}\n\n¿Deseas quitarlo de la lista de recientes?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if r_del == QMessageBox.Yes:
+                eliminar_proyecto_reciente(ruta)
+                self._refrescar_recientes()
             return
         if str(ruta).lower().endswith(".pontem.json"):
             self.cargar_archivo_sesion(ruta)
         else:
             self._iniciar_analisis_xlsx(ruta)
+
+    def _accion_quitar_reciente(self):
+        actual = self.lst_recientes.currentItem()
+        if actual is None:
+            return
+        info = actual.data(Qt.UserRole) or {}
+        ruta = str(info.get("ruta") or "")
+        if ruta:
+            eliminar_proyecto_reciente(ruta)
+            self._refrescar_recientes()
+
+    def _accion_limpiar_recientes(self):
+        if self.lst_recientes.count() == 0:
+            return
+        limpiar_proyectos_recientes()
+        self._refrescar_recientes()
 
     # ------------------------------------------------------------------
     # Acciones de Revisión, IA, Presupuesto y Apu
@@ -1293,11 +1346,10 @@ class MainWindow(QMainWindow):
 
     def _accion_completar_apu(self):
         tok = self._token_seleccionado()
-        if not tok or not self.estado_derivado:
-            return
-        res = self._resultado_por_token(tok)
+        res = self._resultado_por_token(tok) if (tok and self.estado_derivado) else None
         if res is None:
-            return
+            tok = tok or "APU-NUEVO"
+            res = {"id_entrada": tok, "concepto_entrada": "", "unidad_entrada": "m2"}
         dlg = ApuLabDialog(
             token=tok,
             resultado=res,
@@ -1307,6 +1359,9 @@ class MainWindow(QMainWindow):
         dlg.exec()
         if dlg.datos_borrador:
             self.apu_borradores[tok] = dlg.datos_borrador
+            if self.estado_derivado:
+                idx = self.tbl_rev.currentIndex()
+                self._actualizar_detalle_fila(idx.row() if idx.isValid() else -1)
         self._refrescar_staging()
 
     # ------------------------------------------------------------------

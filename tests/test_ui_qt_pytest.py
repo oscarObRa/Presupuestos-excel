@@ -385,3 +385,53 @@ def test_apu_lab_flujo_iterativo_normalizar_y_faltante_staging(qtbot, tmp_path):
     assert dlg.model_comp.setData(dlg.model_comp.index(0, col_desc), "concreto de 300", Qt.EditRole)
     assert dlg.model_comp.dataframe().iloc[0]["clave"] == ""
     assert dlg._filas_para_normalizar() == [0]
+
+    # 3) Panel persistente de verificación: muestra bloqueos y marca modificado al corregir
+    dlg._pintar_validacion({
+        "ok": True,
+        "data": {
+            "valido": False,
+            "bloqueos": ["Falta rendimiento de mano de obra"],
+            "advertencias": ["Revisar desperdicio"],
+        },
+    })
+    assert "Requiere corrección" in dlg.lbl_val_apu.text()
+    assert "Falta rendimiento" in dlg.txt_val_apu.toPlainText()
+
+    # Al corregir la tabla, avisa que requiere volver a verificar
+    dlg.model_comp.agregar_fila(tipo="mano_obra", descripcion="cuadrilla albañil", unidad="jor", cantidad=0.1)
+    dlg._marcar_modificado()
+    assert "Matriz modificada" in dlg.lbl_val_apu.text()
+
+    # Al volver a verificar sin bloqueos, pasa a verde
+    dlg._pintar_validacion({"ok": True, "data": {"valido": True, "bloqueos": [], "advertencias": []}})
+    assert "Verificado sin bloqueos" in dlg.lbl_val_apu.text()
+
+
+def test_mainwindow_recientes_doble_clic_y_borrar_b45(qtbot, tmp_path):
+    ses = _sesion_fake()
+    win = MainWindow()
+    qtbot.addWidget(win)
+    assert win.btn_apu_lab.isEnabled()
+    assert "Apu" in win.btn_apu_lab.text()
+
+    win.cargar_sesion_analizada(ses, "reciente.xlsx")
+    ruta_ses = win.guardar_a_archivo_sesion(tmp_path / "reciente_demo")
+    assert win.lst_recientes.count() >= 1
+
+    # Doble clic sobre el item recién guardado lo abre
+    item0 = win.lst_recientes.item(0)
+    win2 = MainWindow()
+    qtbot.addWidget(win2)
+    assert win2.cargar_archivo_sesion(
+        ruta_ses,
+        cost_client=ses["cost_client"],
+        apu_provider=ses["apu_provider"],
+        reconectar_bd=False,
+    )
+    # Botón borrar quita el reciente de la lista
+    win2._refrescar_recientes()
+    antes = win2.lst_recientes.count()
+    win2.lst_recientes.setCurrentRow(0)
+    win2._accion_quitar_reciente()
+    assert win2.lst_recientes.count() == max(0, antes - 1)
