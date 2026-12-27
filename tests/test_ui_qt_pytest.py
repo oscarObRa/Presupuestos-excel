@@ -25,7 +25,7 @@ if str(RAIZ) not in sys.path:
 PySide6 = pytest.importorskip("PySide6")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QSlider
+from PySide6.QtWidgets import QPushButton, QSlider
 
 from src.matcher import Matcher
 from src.staging_client import listar_propuestas_staging
@@ -61,14 +61,25 @@ def _sesion_fake():
     }
 
 
-def test_mainwindow_cola_revision_y_b23(qtbot):
+def test_mainwindow_flujo_5_pasos_sin_botones_repetidos_y_b23(qtbot):
     win = MainWindow()
     qtbot.addWidget(win)
-    assert win.tabs.count() == 6
+    nombres = [win.tabs.tabText(i) for i in range(win.tabs.count())]
+    assert nombres == [
+        "1. Proyecto",
+        "2. Revisión",
+        "3. Presupuesto",
+        "4. Libro y Validación",
+        "5. Entregar",
+    ]
     assert len(win.findChildren(QSlider)) == 0  # B-23: sin sliders de umbral
 
+    # Regla UX: ningún botón se repite en la ventana
+    etiquetas = [b.text().strip() for b in win.findChildren(QPushButton) if b.text().strip()]
+    duplicados = [t for t in set(etiquetas) if etiquetas.count(t) > 1]
+    assert not duplicados, f"Botones duplicados detectados: {duplicados}"
+
     win.cargar_sesion_analizada(_sesion_fake(), "ejemplo.xlsx")
-    # Por defecto muestra Pendientes (solo EXT-01)
     assert win.cmb_segmento.currentText() == "Pendientes"
     assert win.model_rev.rowCount() == 1
     assert win.model_rev.token_en_fila(0) == "EXT-01"
@@ -78,7 +89,6 @@ def test_mainwindow_cola_revision_y_b23(qtbot):
     win._accion_fila_rev(estado="manual", pu_manual=150.0)
     assert win.model_rev.rowCount() == 0
 
-    # Cambiar a Resueltos muestra los 4 conceptos
     win.cmb_segmento.setCurrentText("Resueltos")
     assert win.model_rev.rowCount() == 4
 
@@ -105,20 +115,48 @@ def test_mainwindow_ajuste_pu_masivo_en_presupuesto_b19(qtbot):
     assert abs(win.estado_derivado["totales"]["sin_iva"] - subtotal_inicial) < 0.01
 
 
-def test_mainwindow_vista_previa_hojas_y_validacion(qtbot):
+def test_mainwindow_vista_previa_y_validacion_unificada(qtbot):
     win = MainWindow()
     qtbot.addWidget(win)
     win.cargar_sesion_analizada(_sesion_fake(), "ejemplo.xlsx")
 
-    win._accion_actualizar_vista()
+    win._accion_generar_y_validar()
     assert win.vista_path is not None and win.vista_path.exists()
     assert "Presupuesto" in win.vista_hojas
     assert "Portada" in win.vista_hojas
     assert "Al día" in win.lbl_estado_vista.text()
-
-    win._accion_validar()
     assert "0 errores" in win.lbl_val_resumen.text()
     assert win.model_val.rowCount() >= 8
+
+
+def test_mainwindow_guardar_y_retomar_sesion_proyecto(qtbot, tmp_path):
+    ses = _sesion_fake()
+    win1 = MainWindow()
+    qtbot.addWidget(win1)
+    win1.inp_proyecto.setText("NAVE INDUSTRIAL NORTE")
+    win1.inp_cliente.setText("CONSTRUCTORA NORTE")
+    win1.cargar_sesion_analizada(ses, "nave.xlsx")
+    win1._accion_fila_rev  # asegurar presencia
+    win1.correcciones["CIM-01"] = {"pu_manual": 615.5}
+    win1._refrescar_vistas()
+    total_orig = win1.estado_derivado["totales"]["gran_total"]
+
+    ruta_ses = win1.guardar_a_archivo_sesion(tmp_path / "nave")
+    assert ruta_ses.exists() and str(ruta_ses).endswith(".pontem.json")
+
+    win2 = MainWindow()
+    qtbot.addWidget(win2)
+    ok = win2.cargar_archivo_sesion(
+        ruta_ses,
+        cost_client=ses["cost_client"],
+        apu_provider=ses["apu_provider"],
+        reconectar_bd=False,
+    )
+    assert ok
+    assert win2.inp_proyecto.text() == "NAVE INDUSTRIAL NORTE"
+    assert win2.inp_cliente.text() == "CONSTRUCTORA NORTE"
+    assert win2.correcciones["CIM-01"]["pu_manual"] == 615.5
+    assert abs(win2.estado_derivado["totales"]["gran_total"] - total_orig) < 0.01
 
 
 def test_dialogo_apu_concepto_b21(qtbot):
@@ -140,7 +178,6 @@ def test_dialogo_apu_concepto_b21(qtbot):
     qtbot.addWidget(dlg)
     assert dlg.model_apu.rowCount() == 3
 
-    # Editar costo de la fila 0 y activar PU local
     col_costo = list(dlg.model_apu.dataframe().columns).index("Costo unit.")
     assert dlg.model_apu.setData(dlg.model_apu.index(0, col_costo), "25.5", Qt.EditRole)
     dlg.chk_pu.setChecked(True)
@@ -178,7 +215,6 @@ def test_dialogo_apu_lab_guardrails_staging(qtbot, tmp_path):
     db_staging = tmp_path / "costos_staging.db"
     res = {"id_entrada": "EXT-01", "concepto_entrada": "Muro prueba", "unidad_entrada": "M2"}
 
-    # 1) Borrador en_revision -> botón staging deshabilitado
     dlg_rev = ApuLabDialog(
         token="EXT-01",
         resultado=res,
@@ -193,7 +229,6 @@ def test_dialogo_apu_lab_guardrails_staging(qtbot, tmp_path):
     qtbot.addWidget(dlg_rev)
     assert not dlg_rev.btn_staging.isEnabled()
 
-    # 2) Borrador aprobado + staging_db configurado -> botón habilitado
     dlg_ok = ApuLabDialog(
         token="EXT-01",
         resultado=res,
@@ -211,7 +246,6 @@ def test_dialogo_apu_lab_guardrails_staging(qtbot, tmp_path):
     assert dlg_ok.btn_staging.isEnabled()
     assert dlg_ok.model_comp.rowCount() == 1
 
-    # Promoción directa vía sesion_service (sin llamar a PU_LAB real)
     from src.sesion_service import promover_borrador_a_staging
     r_stg = promover_borrador_a_staging(
         dlg_ok.datos_borrador,

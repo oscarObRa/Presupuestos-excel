@@ -78,13 +78,16 @@ def test_offscreen_si_pyside6():
         print("  [SKIP] PySide6 no instalado en este venv (pip install -r requirements-desktop.txt)")
         return
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication, QSlider
+    from PySide6.QtWidgets import QApplication, QPushButton, QSlider
     from src.ui_qt.main_window import MainWindow
 
     app = QApplication.instance() or QApplication([])
     win = MainWindow()
-    check(win.tabs.count() == 6, f"MainWindow tiene 6 pestañas ({win.tabs.count()})")
+    check(win.tabs.count() == 5, f"MainWindow tiene 5 pestañas guiadas ({win.tabs.count()})")
     check(len(win.findChildren(QSlider)) == 0, "B-23: MainWindow no contiene ningún QSlider")
+    etiquetas_btn = [b.text().strip() for b in win.findChildren(QPushButton) if b.text().strip()]
+    duplicados = sorted({t for t in etiquetas_btn if etiquetas_btn.count(t) > 1})
+    check(not duplicados, f"sin botones repetidos en MainWindow (duplicados={duplicados})")
     win.close()
     win.deleteLater()
     app.processEvents()

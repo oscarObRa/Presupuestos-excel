@@ -21,13 +21,17 @@ from src.sesion_service import (  # noqa: E402
     actualizar_correccion,
     analizar_bytes_entrada,
     calcular_estado_sesion,
+    cargar_sesion_proyecto,
     componentes_desde_df,
     df_componentes_apu,
     exportar_entregables,
     generar_borrador_propuesta,
     guardar_apu_en_correcciones,
+    guardar_sesion_proyecto,
     lineas_desde_tabla_apu,
+    listar_proyectos_recientes,
     recomparar_sesion,
+    registrar_proyecto_reciente,
 )
 from tests.fixtures import APUFake, ClienteFake, ENTRADA, PROYECTO, RAIZ  # noqa: E402
 
@@ -145,10 +149,52 @@ def test_conversion_componentes_apu():
           f"componente rendimiento convertido: {vuelta[1]}")
 
 
+def test_persistencia_sesion_y_recientes():
+    print("\n3. Guardar / cargar sesión de proyecto (.pontem.json) y recientes")
+    res = analizar_bytes_entrada(
+        _crear_xlsx_bytes(),
+        cost_client=ClienteFake(),
+        apu_provider=APUFake(),
+    )
+    corr = actualizar_correccion(res["correcciones"], "CIM-01", pu_manual=777.0)
+    with tempfile.TemporaryDirectory() as tmp:
+        ruta_ses = Path(tmp) / "obra_demo"
+        guardada = guardar_sesion_proyecto(
+            ruta_ses,
+            proyecto=PROYECTO,
+            archivo_entrada=Path(tmp) / "entrada.xlsx",
+            usar_pu_oficial=True,
+            conceptos=res["conceptos"],
+            resultados_base=res["resultados"],
+            tokens=res["tokens"],
+            correcciones=corr,
+            apu_borradores={"CIM-01": {"borrador_codigo": "BR-1", "estado": "aprobado"}},
+        )
+        check(str(guardada).endswith(".pontem.json") and guardada.exists(),
+              f"sesión guardada con extensión .pontem.json: {guardada.name}")
+        cargada = cargar_sesion_proyecto(guardada)
+        check(cargada["proyecto"]["nombre"] == PROYECTO["nombre"],
+              "restaura datos del proyecto")
+        check(cargada["correcciones"]["CIM-01"]["pu_manual"] == 777.0,
+              "restaura correcciones de sesión")
+        check(cargada["usar_pu_oficial"] is True,
+              "restaura modo de PU")
+        check(cargada["apu_borradores"]["CIM-01"]["borrador_codigo"] == "BR-1",
+              "restaura borradores Apu")
+
+        idx = Path(tmp) / "recientes.json"
+        registrar_proyecto_reciente(guardada, nombre="Obra Demo", cliente="ACME", ruta_indice=idx)
+        registrar_proyecto_reciente(guardada, nombre="Obra Demo v2", cliente="ACME", ruta_indice=idx)
+        recs = listar_proyectos_recientes(ruta_indice=idx)
+        check(len(recs) == 1 and recs[0]["nombre"] == "Obra Demo v2",
+              f"recientes deduplica por ruta y promueve el más reciente: {recs}")
+
+
 def main():
     print("=== PRUEBAS DE SESION_SERVICE (B-40) ===")
     test_flujo_completo_sin_streamlit()
     test_conversion_componentes_apu()
+    test_persistencia_sesion_y_recientes()
     print("\n" + "=" * 50)
     if FALLOS:
         print(f"FALLARON {len(FALLOS)} pruebas:")

@@ -87,7 +87,7 @@ la especificación funcional o aquí, no existe.
 | B-41 | **[Fase 2] Cliente staging SQL (`costos_staging.db`) en Presupuestos** | `HECHO` | implementado 2026-12-24; `src/staging_client.py`, `promover_staging` en `apu_headless_client.py`, `sesion_service`, botón en `app.py`, `test_staging_client.py`; falta `promover-staging` en `PU_LAB` e importador en `costeo` |
 | B-42 | **[Calidad] Suite E2E autocontenida del flujo completo** | `HECHO` | implementado 2026-12-24; `tests/test_e2e_presupuesto.py` registrado en `tests/run_all.py` |
 | B-43 | **[Diseño] Alinear `Portada` a retícula 17 cols `A:Q` (`docs/ADN_ICEL.md`)** | `HECHO` | implementado 2026-12-24; `constructor.escribir_portada`, `validador.py`, `PLAN_WORKBENCH.md` retirado |
-| B-44 | **[Fase 4] Cliente de escritorio PySide6 completo sobre `sesion_service.py`** | `HECHO` | implementado 2026-12-24; `desktop_app.py`, `src/ui_qt/` (6 pestañas + diálogos APU B-21, Catálogo/Aliases B-18, Locales y Apu `PU_LAB` + staging), `requirements-desktop.txt`, `iniciar_desktop.bat`, `tests/test_ui_qt.py` y `tests/test_ui_qt_pytest.py` (`pytest-qt`) |
+| B-44 | **[Fase 4] Cliente de escritorio PySide6 completo sobre `sesion_service.py`** | `HECHO` | implementado 2026-12-24; `desktop_app.py`, `src/ui_qt/` (flujo guiado en 5 pasos sin botones repetidos, sesiones `.pontem.json` + recientes, arrastrar y soltar, diálogos APU B-21, Catálogo/Aliases B-18, Locales y Apu `PU_LAB` + staging), `tests/test_ui_qt.py` y `tests/test_ui_qt_pytest.py` (`pytest-qt`) |
 
 ---
 

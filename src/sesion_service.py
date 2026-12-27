@@ -13,6 +13,8 @@ Regla: este módulo NO importa `streamlit` ni `PySide6`.
 
 from __future__ import annotations
 
+from datetime import datetime
+import json
 import os
 import tempfile
 from pathlib import Path
@@ -598,3 +600,128 @@ def componentes_desde_df(df_edit: pd.DataFrame, originales: list[dict]) -> list[
             continue
         salida.append(comp)
     return salida
+
+
+# ---------------------------------------------------------------------------
+# Persistencia de sesión de proyecto (.pontem.json) y proyectos recientes
+# ---------------------------------------------------------------------------
+
+VERSION_SESION = 1
+_ARCHIVO_RECIENTES = Path(__file__).resolve().parents[1] / "datos_locales" / "recientes.json"
+
+
+def _escribir_json_atomico(ruta: Path, data: Any) -> None:
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(ruta.parent), prefix=ruta.name, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, default=str)
+        os.replace(tmp, ruta)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def guardar_sesion_proyecto(
+    ruta_destino: str | Path,
+    *,
+    proyecto: dict[str, Any],
+    archivo_entrada: Optional[str | Path] = None,
+    repo_path: Optional[str | Path] = None,
+    usar_pu_oficial: bool = False,
+    conceptos: Optional[list[dict]] = None,
+    resultados_base: Optional[list[dict]] = None,
+    tokens: Optional[list[str]] = None,
+    correcciones: Optional[dict[str, dict]] = None,
+    apu_borradores: Optional[dict[str, dict]] = None,
+    ia_stats: Optional[dict[str, Any]] = None,
+) -> Path:
+    """Guarda el avance completo del proyecto en un archivo `.pontem.json`."""
+    ruta = Path(ruta_destino)
+    if not str(ruta).lower().endswith(".pontem.json"):
+        ruta = ruta.with_suffix(".pontem.json")
+    payload = {
+        "formato": "pontem-sesion-proyecto",
+        "version": VERSION_SESION,
+        "guardado_en": datetime.now().isoformat(timespec="seconds"),
+        "archivo_entrada": str(archivo_entrada) if archivo_entrada else "",
+        "repo_path": str(repo_path) if repo_path else "",
+        "usar_pu_oficial": bool(usar_pu_oficial),
+        "proyecto": dict(proyecto or {}),
+        "conceptos": list(conceptos or []),
+        "resultados_base": list(resultados_base or []),
+        "tokens": list(tokens or []),
+        "correcciones": dict(correcciones or {}),
+        "apu_borradores": dict(apu_borradores or {}),
+        "ia_stats": dict(ia_stats) if isinstance(ia_stats, dict) else None,
+    }
+    _escribir_json_atomico(ruta, payload)
+    return ruta
+
+
+def cargar_sesion_proyecto(ruta_origen: str | Path) -> dict[str, Any]:
+    """Lee y valida un archivo `.pontem.json` guardado previamente."""
+    ruta = Path(ruta_origen)
+    if not ruta.exists():
+        raise FileNotFoundError(f"No existe el archivo de sesión: {ruta}")
+    with open(ruta, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or data.get("formato") != "pontem-sesion-proyecto":
+        raise ValueError("El archivo no corresponde a una sesión válida (.pontem.json).")
+    if not isinstance(data.get("resultados_base"), list):
+        raise ValueError("La sesión no contiene resultados de comparación.")
+    data.setdefault("proyecto", {})
+    data.setdefault("conceptos", [])
+    data.setdefault("tokens", tokens_resultados(data["resultados_base"]))
+    data.setdefault("correcciones", {})
+    data.setdefault("apu_borradores", {})
+    data.setdefault("usar_pu_oficial", False)
+    return data
+
+
+def listar_proyectos_recientes(
+    ruta_indice: Optional[str | Path] = None, limite: int = 10
+) -> list[dict[str, str]]:
+    """Devuelve los proyectos recientes guardados en `datos_locales/recientes.json`."""
+    ruta = Path(ruta_indice) if ruta_indice else _ARCHIVO_RECIENTES
+    try:
+        with open(ruta, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    items = data.get("recientes") if isinstance(data, dict) else []
+    if not isinstance(items, list):
+        return []
+    out = [x for x in items if isinstance(x, dict) and x.get("ruta")]
+    return out[:limite]
+
+
+def registrar_proyecto_reciente(
+    ruta_archivo: str | Path,
+    *,
+    nombre: str = "",
+    cliente: str = "",
+    tipo: str = "sesion",
+    ruta_indice: Optional[str | Path] = None,
+    limite: int = 10,
+) -> list[dict[str, str]]:
+    """Agrega o promueve un proyecto al principio de la lista de recientes."""
+    indice = Path(ruta_indice) if ruta_indice else _ARCHIVO_RECIENTES
+    ruta_str = str(Path(ruta_archivo).resolve())
+    actuales = [
+        x for x in listar_proyectos_recientes(indice, limite=limite * 2)
+        if str(x.get("ruta", "")).lower() != ruta_str.lower()
+    ]
+    entrada = {
+        "ruta": ruta_str,
+        "nombre": str(nombre or Path(ruta_str).stem),
+        "cliente": str(cliente or ""),
+        "tipo": str(tipo or "sesion"),
+        "actualizado": datetime.now().isoformat(timespec="seconds"),
+    }
+    nuevos = [entrada] + actuales[: max(1, limite - 1)]
+    _escribir_json_atomico(indice, {"version": 1, "recientes": nuevos})
+    return nuevos
