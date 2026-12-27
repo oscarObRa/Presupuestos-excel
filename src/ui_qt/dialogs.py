@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSplitter,
     QTabWidget,
     QTableView,
     QVBoxLayout,
@@ -83,7 +84,13 @@ from src.sesion_service import (
     promover_borrador_a_staging,
 )
 from src.staging_client import obtener_estado_staging, ruta_staging_db
-from src.ui_qt.models import ApuTableModel, ComponentesApuModel, DataFrameTableModel
+from src.ui_qt.models import (
+    ApuTableModel,
+    ComponentesApuModel,
+    DataFrameTableModel,
+    ajustar_tamano_ventana,
+    configurar_tabla_legible,
+)
 from src.ui_qt.workers import FuncionWorker
 from src.workbench import calcular_cd_apu, calcular_pu_apu, tabla_desglose
 
@@ -106,6 +113,7 @@ class ApuConceptoDialog(QDialog):
         pu_efectivo_actual: float,
         presupuesto: str = "",
         on_proponer: Optional[Callable[[], None]] = None,
+        on_abrir_apu_lab: Optional[Callable[[], None]] = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -116,6 +124,7 @@ class ApuConceptoDialog(QDialog):
         self.proyecto = proyecto
         self.presupuesto = presupuesto
         self._on_proponer = on_proponer
+        self._on_abrir_apu_lab = on_abrir_apu_lab
 
         self.lineas_resultado: dict[str, dict] = {}
         self.usar_pu_resultado: bool = resultado.get("pu_manual") is not None
@@ -128,7 +137,7 @@ class ApuConceptoDialog(QDialog):
         self.setWindowTitle(
             f"APU · {resultado.get('id_entrada', token)} ({resultado.get('clave_sugerida') or 'sin clave'})"
         )
-        self.resize(960, 620)
+        ajustar_tamano_ventana(self, 1160, 700)
         self._construir_ui(pu_efectivo_actual)
 
     def _construir_ui(self, pu_efectivo_actual: float):
@@ -164,7 +173,9 @@ class ApuConceptoDialog(QDialog):
         self.tbl = QTableView()
         self.tbl.setModel(self.model_apu)
         self.tbl.setAlternatingRowColors(True)
-        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        configurar_tabla_legible(
+            self.tbl, anchos_extra={"Descripción": 460, "Insumo": 460, "Clave": 120}
+        )
         lay.addWidget(self.tbl, 1)
 
         if not (self.apu_actual and self.apu_actual.get("insumos")):
@@ -201,6 +212,12 @@ class ApuConceptoDialog(QDialog):
         btn_rest.setEnabled(bool(self.apu_original and self.apu_original.get("insumos")))
         btn_rest.clicked.connect(self._restaurar_original)
         foot.addWidget(btn_rest)
+
+        if self._on_abrir_apu_lab is not None:
+            btn_lab = QPushButton("Crear / mejorar con Apu (PU_LAB)")
+            btn_lab.setObjectName("AccentBtn")
+            btn_lab.clicked.connect(self._ir_a_apu_lab)
+            foot.addWidget(btn_lab)
 
         if self._on_proponer is not None:
             btn_prop = QPushButton("Proponer este concepto (JSON)")
@@ -260,7 +277,15 @@ class ApuConceptoDialog(QDialog):
     def _restaurar_original(self):
         if self.apu_original and self.apu_original.get("insumos"):
             self.model_apu.actualizar(tabla_desglose(self.apu_original, self.proyecto))
+            configurar_tabla_legible(
+                self.tbl, anchos_extra={"Descripción": 460, "Insumo": 460, "Clave": 120}
+            )
             self._recalcular_preview()
+
+    def _ir_a_apu_lab(self):
+        if self._on_abrir_apu_lab is not None:
+            self.reject()
+            self._on_abrir_apu_lab()
 
     def _recordar_precio_local(self):
         clave = str(self.resultado.get("clave_sugerida") or "").strip()
@@ -317,7 +342,7 @@ class CatalogoDialog(QDialog):
         self.alias_guardado: bool = False
 
         self.setWindowTitle(f"Candidatos y catálogo · {resultado.get('id_entrada', '')}")
-        self.resize(940, 600)
+        ajustar_tamano_ventana(self, 1100, 660)
         self._construir_ui()
 
     def _construir_ui(self):
@@ -410,6 +435,7 @@ class CatalogoDialog(QDialog):
             for c in cands
         ]
         self.model_cand.actualizar(pd.DataFrame(filas))
+        configurar_tabla_legible(self.tbl_cand, anchos_extra={"descripcion": 480})
 
     def _buscar_catalogo(self):
         if self.cost_client is None or not hasattr(self.cost_client, "buscar"):
@@ -435,6 +461,7 @@ class CatalogoDialog(QDialog):
             for c in (encontrados or [])
         ]
         self.model_cand.actualizar(pd.DataFrame(filas))
+        configurar_tabla_legible(self.tbl_cand, anchos_extra={"descripcion": 480})
 
     def _aplicar_seleccionado(self):
         idx = self.tbl_cand.currentIndex()
@@ -503,7 +530,7 @@ class LocalDataDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Aprendizaje local (datos_locales/)")
-        self.resize(900, 520)
+        ajustar_tamano_ventana(self, 1060, 600)
         self.hubo_cambios = False
         self._construir_ui()
         self._refrescar_todo()
@@ -559,10 +586,13 @@ class LocalDataDialog(QDialog):
     def _refrescar_todo(self):
         al = list(indice_aliases(cargar_aliases()).values())
         self.model_al.actualizar(pd.DataFrame(al))
+        configurar_tabla_legible(self.tbl_al, anchos_extra={"texto": 340, "descripcion": 340})
         co = list(indice_conceptos(cargar_conceptos()).values())
         self.model_co.actualizar(pd.DataFrame(co))
+        configurar_tabla_legible(self.tbl_co, anchos_extra={"descripcion": 400})
         pr = list(indice_precios(cargar_precios()).values())
         self.model_pr.actualizar(pd.DataFrame(pr))
+        configurar_tabla_legible(self.tbl_pr, anchos_extra={"motivo": 280})
 
     def _borrar_alias(self):
         idx = self.tbl_al.currentIndex()
@@ -620,7 +650,7 @@ class SeleccionarInsumoApuDialog(QDialog):
         self.elegido: Optional[dict] = None
 
         self.setWindowTitle("Normalizar insumo con Apu")
-        self.resize(760, 400)
+        ajustar_tamano_ventana(self, 960, 520)
         lay = QVBoxLayout(self)
 
         lbl = QLabel(
@@ -648,7 +678,7 @@ class SeleccionarInsumoApuDialog(QDialog):
         self.tbl.setSelectionBehavior(QTableView.SelectRows)
         self.tbl.setSelectionMode(QTableView.SingleSelection)
         self.tbl.setAlternatingRowColors(True)
-        self.tbl.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        configurar_tabla_legible(self.tbl, anchos_extra={"descripcion": 480})
         self.tbl.doubleClicked.connect(lambda _: self._usar_seleccionado())
         if self.candidatos:
             self.tbl.selectRow(0)
@@ -723,42 +753,49 @@ class ApuLabDialog(QDialog):
         self._workers: list[FuncionWorker] = []
 
         self.setWindowTitle(f"Crear / verificar PU con Apu (PU_LAB) · {resultado.get('id_entrada', token)}")
-        self.resize(1100, 760)
+        ajustar_tamano_ventana(self, 1240, 800)
         self._construir_ui()
         self._pintar_borrador()
 
     def _construir_ui(self):
         lay = QVBoxLayout(self)
+        lay.setSpacing(8)
 
-        # Paso 1: Solicitud a Apu o reapertura de borrador existente
+        # Paso 1: Solicitud a Apu o reapertura de borrador existente (sin apretar en 1 sola fila)
         box_req = QGroupBox("1. Crear propuesta con Apu o abrir borrador para verificar / corregir")
         lr_v = QVBoxLayout(box_req)
-        lr = QHBoxLayout()
+        lr_v.setSpacing(6)
+
+        lr1 = QHBoxLayout()
         self.inp_concepto = QLineEdit(str(self.resultado.get("concepto_entrada") or ""))
-        self.inp_concepto.setPlaceholderText("Describe el concepto para generar su APU...")
+        self.inp_concepto.setPlaceholderText("Describe el concepto completo para generar su APU...")
         self.inp_unidad = QLineEdit(str(self.resultado.get("unidad_entrada") or "m2"))
-        self.inp_unidad.setMaximumWidth(80)
+        self.inp_unidad.setMaximumWidth(85)
+        lr1.addWidget(QLabel("Concepto:"))
+        lr1.addWidget(self.inp_concepto, 1)
+        lr1.addWidget(QLabel("Unidad:"))
+        lr1.addWidget(self.inp_unidad)
+        lr_v.addLayout(lr1)
+
+        lr_act = QHBoxLayout()
         self.cmb_alcance = QComboBox()
         for k, txt in ALCANCES_APU.items():
             self.cmb_alcance.addItem(txt, k)
         self.inp_actor = QLineEdit("USUARIO")
-        self.inp_actor.setMaximumWidth(120)
+        self.inp_actor.setMaximumWidth(130)
         self.btn_generar = QPushButton("Generar propuesta con Apu")
         self.btn_generar.setObjectName("PrimaryBtn")
         self.btn_generar.clicked.connect(self._accion_generar)
         self.btn_recargar = QPushButton("Recargar borrador")
         self.btn_recargar.clicked.connect(self._accion_recargar)
 
-        lr.addWidget(QLabel("Concepto:"))
-        lr.addWidget(self.inp_concepto, 1)
-        lr.addWidget(QLabel("Unidad:"))
-        lr.addWidget(self.inp_unidad)
-        lr.addWidget(self.cmb_alcance)
-        lr.addWidget(QLabel("Actor:"))
-        lr.addWidget(self.inp_actor)
-        lr.addWidget(self.btn_generar)
-        lr.addWidget(self.btn_recargar)
-        lr_v.addLayout(lr)
+        lr_act.addWidget(QLabel("Alcance:"))
+        lr_act.addWidget(self.cmb_alcance, 1)
+        lr_act.addWidget(QLabel("Actor:"))
+        lr_act.addWidget(self.inp_actor)
+        lr_act.addWidget(self.btn_generar)
+        lr_act.addWidget(self.btn_recargar)
+        lr_v.addLayout(lr_act)
 
         # Reabrir cualquier borrador existente en PU_LAB para volver a verificarlo
         lr2 = QHBoxLayout()
@@ -779,26 +816,34 @@ class ApuLabDialog(QDialog):
         # Estado del borrador + leyenda visual
         self.lbl_estado = QLabel("Sin borrador generado aún.")
         self.lbl_estado.setStyleSheet(
-            "background:#F4F6F9; border:1px solid #D5DCE4; padding:6px 8px; border-radius:4px;"
+            "background:#F4F6F9; border:1px solid #D5DCE4; padding:7px 10px; border-radius:4px;"
         )
         lay.addWidget(self.lbl_estado)
 
-        # Paso 2: Matriz editable e iterativa + panel persistente de verificación
+        # Paso 2: Matriz editable e iterativa + panel persistente de verificación (con splitter)
         tabs = QTabWidget()
         lay.addWidget(tabs, 1)
 
         w_comp = QWidget()
         lc = QVBoxLayout(w_comp)
+        lc.setSpacing(6)
 
+        ayuda_row = QHBoxLayout()
         lbl_ayuda = QLabel(
-            "Ciclo iterativo: <b>1)</b> Edita o agrega renglones (ej. <i>concreto de 250</i>) · "
-            "<b>2)</b> Pulsa <b>Normalizar insumos con Apu</b> (sustituye por clave real o pregunta si agregar faltante a staging) · "
-            "<b>3)</b> Pulsa <b>Guardar y verificar borrador</b> cuantas veces necesites hasta dejarlo sin bloqueos. "
-            "Verde = insumo real · Ámbar = pendiente de normalizar · Azul = insumo nuevo para staging."
+            "<b>Ciclo iterativo:</b> Edita/agrega renglones (ej. <i>concreto de 250</i>) → "
+            "<b>Normalizar insumos con Apu</b> → <b>Guardar y verificar borrador</b>. "
+            "<span style='color:#2E7D32;'>Verde = insumo real</span> · "
+            "<span style='color:#B26A00;'>Ámbar = falta normalizar</span> · "
+            "<span style='color:#1D4ED8;'>Azul = insumo nuevo → staging</span>."
         )
         lbl_ayuda.setWordWrap(True)
         lbl_ayuda.setStyleSheet("color:#486581; font-size:11px;")
-        lc.addWidget(lbl_ayuda)
+        self.chk_cols_avanzadas = QCheckBox("Mostrar columnas avanzadas")
+        self.chk_cols_avanzadas.setChecked(False)
+        self.chk_cols_avanzadas.toggled.connect(lambda _: self._aplicar_layout_tabla_comp())
+        ayuda_row.addWidget(lbl_ayuda, 1)
+        ayuda_row.addWidget(self.chk_cols_avanzadas)
+        lc.addLayout(ayuda_row)
 
         self.model_comp = ComponentesApuModel(parent=self)
         self.model_comp.celda_editada.connect(self._marcar_modificado)
@@ -807,8 +852,6 @@ class ApuLabDialog(QDialog):
         self.tbl_comp.setSelectionBehavior(QTableView.SelectRows)
         self.tbl_comp.setSelectionMode(QTableView.SingleSelection)
         self.tbl_comp.setAlternatingRowColors(True)
-        self.tbl_comp.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        lc.addWidget(self.tbl_comp, 3)
 
         bc = QHBoxLayout()
         self.btn_add_comp = QPushButton("+ Agregar insumo")
@@ -831,20 +874,29 @@ class ApuLabDialog(QDialog):
         ):
             bc.addWidget(b)
         bc.addStretch()
-        lc.addLayout(bc)
 
-        # Panel visible y persistente de verificación (bloqueos, advertencias y pre-promoción)
-        box_val = QGroupBox("Resultado de verificación del APU (se conserva mientras corriges)")
+        # Panel superior (tabla + botones) y panel inferior (verificación) en splitter redimensionable
+        w_sup = QWidget()
+        lsup = QVBoxLayout(w_sup)
+        lsup.setContentsMargins(0, 0, 0, 0)
+        lsup.addWidget(self.tbl_comp, 1)
+        lsup.addLayout(bc)
+
+        box_val = QGroupBox("Resultado de verificación del APU (visible mientras corriges)")
         lv = QVBoxLayout(box_val)
         lv.setContentsMargins(8, 6, 8, 6)
         self.lbl_val_apu = QLabel("Aún no se ha verificado este borrador.")
         self.lbl_val_apu.setStyleSheet("color:#486581; font-weight:bold;")
         self.txt_val_apu = QPlainTextEdit()
         self.txt_val_apu.setReadOnly(True)
-        self.txt_val_apu.setMaximumHeight(115)
         lv.addWidget(self.lbl_val_apu)
-        lv.addWidget(self.txt_val_apu)
-        lc.addWidget(box_val, 1)
+        lv.addWidget(self.txt_val_apu, 1)
+
+        split_apu = QSplitter(Qt.Vertical)
+        split_apu.addWidget(w_sup)
+        split_apu.addWidget(box_val)
+        split_apu.setSizes([360, 145])
+        lc.addWidget(split_apu, 1)
 
         tabs.addTab(w_comp, "2. Matriz de componentes y verificación")
 
@@ -926,6 +978,22 @@ class ApuLabDialog(QDialog):
             b.setEnabled(tiene)
         self.btn_normalizar_comp.setEnabled(self.model_comp.rowCount() > 0)
         self.btn_staging.setEnabled(tiene and estado == "aprobado" and stg_db is not None)
+        self._aplicar_layout_tabla_comp()
+
+    def _aplicar_layout_tabla_comp(self):
+        """Deja la descripción amplia y oculta columnas técnicas si no se piden."""
+        configurar_tabla_legible(
+            self.tbl_comp,
+            anchos_extra={"descripcion": 430, "clave": 115, "id_temporal": 115, "nota": 210},
+        )
+        avanzadas = {
+            "modo_cantidad", "factor_desperdicio", "es_porcentual",
+            "es_estimado", "requiere_revision", "confianza",
+        }
+        mostrar = self.chk_cols_avanzadas.isChecked()
+        cols = list(self.model_comp.dataframe().columns)
+        for i, col in enumerate(cols):
+            self.tbl_comp.setColumnHidden(i, (not mostrar) and (col in avanzadas))
 
     def _correr(self, msg: str, fn: Callable[[], Any], on_ok: Callable[[Any], None]):
         self.lbl_busy.setText(msg)
@@ -1002,6 +1070,7 @@ class ApuLabDialog(QDialog):
     def _accion_agregar_renglon(self):
         fila = self.model_comp.agregar_fila()
         self.btn_normalizar_comp.setEnabled(True)
+        self._aplicar_layout_tabla_comp()
         self._marcar_modificado()
         col_desc = list(self.model_comp.dataframe().columns).index("descripcion")
         idx = self.model_comp.index(fila, col_desc)

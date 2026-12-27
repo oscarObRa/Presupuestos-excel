@@ -37,7 +37,7 @@ def main() -> int:
     app.setStyle("Fusion")
     app.setStyleSheet(APP_QSS)
     win = MainWindow()
-    win.show()
+    win.showMaximized()
     return app.exec()
 
 

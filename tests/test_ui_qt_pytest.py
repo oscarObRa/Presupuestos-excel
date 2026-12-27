@@ -435,3 +435,46 @@ def test_mainwindow_recientes_doble_clic_y_borrar_b45(qtbot, tmp_path):
     win2.lst_recientes.setCurrentRow(0)
     win2._accion_quitar_reciente()
     assert win2.lst_recientes.count() == max(0, antes - 1)
+
+
+def test_legibilidad_columnas_concepto_amplias_y_apu_limpio(qtbot):
+    ses = _sesion_fake()
+    win = MainWindow()
+    qtbot.addWidget(win)
+    win.cargar_sesion_analizada(ses, "lectura.xlsx")
+    win.cmb_segmento.setCurrentText("Todos")
+
+    # 1) Revisión: concepto y descripcion adyacentes y mucho más amplios que unidad/score
+    cols_rev = list(win.model_rev.dataframe().columns)
+    i_conc = cols_rev.index("concepto")
+    i_desc = cols_rev.index("descripcion")
+    i_uni = cols_rev.index("unidad")
+    assert i_desc == i_conc + 1
+    assert win.tbl_rev.columnWidth(i_conc) >= 360
+    assert win.tbl_rev.columnWidth(i_desc) >= 350
+    assert win.tbl_rev.columnWidth(i_conc) > win.tbl_rev.columnWidth(i_uni) * 3
+
+    # 2) Presupuesto: columna Descripción amplia
+    cols_pres = list(win.model_pres.dataframe().columns)
+    i_pdesc = cols_pres.index("Descripción")
+    assert win.tbl_pres.columnWidth(i_pdesc) >= 420
+
+    # 3) ApuLabDialog: descripcion amplia y columnas avanzadas ocultas por defecto
+    dlg = ApuLabDialog(
+        token="EXT-01",
+        resultado={"id_entrada": "EXT-01", "concepto_entrada": "Muro", "unidad_entrada": "M2"},
+        datos_borrador={
+            "borrador_codigo": "BR-LEG-1",
+            "clave_concepto": "PRE-LEG-1",
+            "estado": "en_revision",
+            "componentes": [
+                {"tipo": "material", "clave": "MAT-1", "descripcion": "Concreto", "unidad": "M3", "cantidad": 1.0}
+            ],
+        },
+    )
+    qtbot.addWidget(dlg)
+    cols_apu = list(dlg.model_comp.dataframe().columns)
+    assert dlg.tbl_comp.columnWidth(cols_apu.index("descripcion")) >= 380
+    assert dlg.tbl_comp.isColumnHidden(cols_apu.index("factor_desperdicio")) is True
+    dlg.chk_cols_avanzadas.setChecked(True)
+    assert dlg.tbl_comp.isColumnHidden(cols_apu.index("factor_desperdicio")) is False

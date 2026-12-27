@@ -61,6 +61,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTabWidget,
     QTableView,
@@ -98,6 +99,8 @@ from src.ui_qt.models import (
     DataFrameTableModel,
     PresupuestoTableModel,
     RevisionTableModel,
+    ajustar_tamano_ventana,
+    configurar_tabla_legible,
 )
 from src.ui_qt.workers import AnalisisWorker, ExportarWorker, FuncionWorker, IaWorker
 from src.validador import formatear_reporte, validar_libro
@@ -111,6 +114,7 @@ from src.workbench import (
 RAIZ = Path(__file__).resolve().parents[2]
 
 APP_QSS = """
+QWidget { font-size: 13px; }
 QMainWindow { background: #F5F7FA; }
 QFrame#HeaderBar {
     background: #FFFFFF;
@@ -123,15 +127,21 @@ QFrame#KpiCard {
     border-radius: 6px;
     padding: 8px 12px;
 }
+QFrame#CompareCard {
+    background: #FFFFFF;
+    border: 1px solid #D5DCE4;
+    border-radius: 6px;
+    padding: 6px 10px;
+}
 QGroupBox {
     font-weight: bold;
     border: 1px solid #D5DCE4;
     border-radius: 6px;
-    margin-top: 8px;
-    padding: 10px 8px 8px 8px;
+    margin-top: 10px;
+    padding: 12px 10px 10px 10px;
     background: #FFFFFF;
 }
-QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; color: #243B53; }
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 6px; color: #243B53; }
 QPushButton {
     padding: 6px 12px;
     border: 1px solid #BCCCDC;
@@ -159,8 +169,8 @@ QPushButton#AccentBtn:hover { background: #115E59; }
 QPushButton#AccentBtn:disabled { background: #99F6E4; border-color: #99F6E4; color: #FFFFFF; }
 QTabWidget::pane { border: 1px solid #D5DCE4; background: #F5F7FA; border-radius: 4px; }
 QTabBar::tab {
-    padding: 8px 16px;
-    margin-right: 2px;
+    padding: 9px 18px;
+    margin-right: 3px;
     background: #E4E7EB;
     color: #334E68;
     border-top-left-radius: 5px;
@@ -174,9 +184,10 @@ QTableView {
     selection-color: #102A43;
     border: 1px solid #D5DCE4;
 }
+QTableView::item { padding: 4px 6px; }
 QHeaderView::section {
     background: #EEF2F7;
-    padding: 5px 6px;
+    padding: 6px 8px;
     border: 1px solid #D5DCE4;
     font-weight: bold;
     color: #243B53;
@@ -190,7 +201,7 @@ class MainWindow(QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Presupuestador PONTEM")
-        self.resize(1360, 860)
+        ajustar_tamano_ventana(self, 1440, 900)
         self.setAcceptDrops(True)
 
         # Estado de sesión
@@ -321,8 +332,11 @@ class MainWindow(QMainWindow):
         lay = QHBoxLayout(w)
         lay.setSpacing(12)
 
-        # Columna izquierda: Datos del proyecto + parámetros financieros
-        col_izq = QVBoxLayout()
+        # Columna izquierda envuelta en scroll suave para pantallas medianas
+        w_izq = QWidget()
+        col_izq = QVBoxLayout(w_izq)
+        col_izq.setContentsMargins(0, 0, 6, 0)
+        col_izq.setSpacing(8)
 
         g_meta = QGroupBox("Datos de portada del proyecto")
         fm = QFormLayout(g_meta)
@@ -453,7 +467,12 @@ class MainWindow(QMainWindow):
         lr.addLayout(row_r)
         col_der.addWidget(g_rec, 1)
 
-        lay.addLayout(col_izq, 3)
+        scroll_izq = QScrollArea()
+        scroll_izq.setWidgetResizable(True)
+        scroll_izq.setFrameShape(QFrame.NoFrame)
+        scroll_izq.setWidget(w_izq)
+
+        lay.addWidget(scroll_izq, 3)
         lay.addLayout(col_der, 2)
         self.tabs.addTab(w, "1. Proyecto")
 
@@ -516,18 +535,37 @@ class MainWindow(QMainWindow):
             lambda cur, _prev: self._actualizar_detalle_fila(cur.row() if cur.isValid() else -1)
         )
 
-        # Panel inferior interactivo: detalle + opciones sugeridas (candidatos/IA)
-        panel_cands = QGroupBox("Opciones sugeridas para el concepto seleccionado (doble clic para elegir)")
+        # Panel inferior interactivo: comparación lado a lado + opciones sugeridas
+        panel_cands = QGroupBox(
+            "Comparación del concepto seleccionado y opciones sugeridas (doble clic para elegir)"
+        )
         lc = QVBoxLayout(panel_cands)
-        lc.setContentsMargins(8, 6, 8, 6)
-        lc.setSpacing(4)
+        lc.setContentsMargins(8, 8, 8, 6)
+        lc.setSpacing(6)
 
+        comp_row = QHBoxLayout()
+        comp_row.setSpacing(8)
+        card_ent = QFrame()
+        card_ent.setObjectName("CompareCard")
+        l_ent = QVBoxLayout(card_ent)
+        l_ent.setContentsMargins(6, 4, 6, 4)
+        self.lbl_comp_entrada = QLabel("<b>Tu concepto (entrada):</b> selecciona una fila arriba.")
+        self.lbl_comp_entrada.setWordWrap(True)
+        l_ent.addWidget(self.lbl_comp_entrada)
+
+        card_cat = QFrame()
+        card_cat.setObjectName("CompareCard")
+        l_cat = QVBoxLayout(card_cat)
+        l_cat.setContentsMargins(6, 4, 6, 4)
         self.lbl_detalle_rev = QLabel(
-            "Selecciona un concepto para ver sus opciones sugeridas, o haz doble clic en una fila para abrir su APU."
+            "<b>Coincidencia actual:</b> doble clic en una fila para abrir su APU o elige una opción abajo."
         )
         self.lbl_detalle_rev.setWordWrap(True)
-        self.lbl_detalle_rev.setStyleSheet("color: #243B53; font-size: 11px;")
-        lc.addWidget(self.lbl_detalle_rev)
+        l_cat.addWidget(self.lbl_detalle_rev)
+
+        comp_row.addWidget(card_ent, 1)
+        comp_row.addWidget(card_cat, 1)
+        lc.addLayout(comp_row)
 
         self.model_cands_rev = DataFrameTableModel(parent=self)
         self.tbl_cands_rev = QTableView()
@@ -535,14 +573,13 @@ class MainWindow(QMainWindow):
         self.tbl_cands_rev.setSelectionBehavior(QTableView.SelectRows)
         self.tbl_cands_rev.setSelectionMode(QTableView.SingleSelection)
         self.tbl_cands_rev.setAlternatingRowColors(True)
-        self.tbl_cands_rev.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.tbl_cands_rev.doubleClicked.connect(lambda _: self._accion_elegir_candidato_inline())
         lc.addWidget(self.tbl_cands_rev, 1)
 
         split_rev = QSplitter(Qt.Vertical)
         split_rev.addWidget(self.tbl_rev)
         split_rev.addWidget(panel_cands)
-        split_rev.setSizes([380, 190])
+        split_rev.setSizes([380, 240])
         lay.addWidget(split_rev, 1)
 
         # Dos filas compactas de acciones para que ningún botón se corte a la derecha
@@ -1285,6 +1322,7 @@ class MainWindow(QMainWindow):
             pu_efectivo_actual=pu_ef,
             presupuesto=self.archivo_path.name if self.archivo_path else "",
             on_proponer=self._accion_propuesta,
+            on_abrir_apu_lab=lambda: self._abrir_apu_lab_para_token(tok),
             parent=self,
         )
         if dlg.exec():
@@ -1344,8 +1382,7 @@ class MainWindow(QMainWindow):
         self.correcciones = corr
         self._refrescar_vistas()
 
-    def _accion_completar_apu(self):
-        tok = self._token_seleccionado()
+    def _abrir_apu_lab_para_token(self, tok: Optional[str]):
         res = self._resultado_por_token(tok) if (tok and self.estado_derivado) else None
         if res is None:
             tok = tok or "APU-NUEVO"
@@ -1363,6 +1400,9 @@ class MainWindow(QMainWindow):
                 idx = self.tbl_rev.currentIndex()
                 self._actualizar_detalle_fila(idx.row() if idx.isValid() else -1)
         self._refrescar_staging()
+
+    def _accion_completar_apu(self):
+        self._abrir_apu_lab_para_token(self._token_seleccionado())
 
     # ------------------------------------------------------------------
     # Paso 4: Generar y validar vista previa (unificado)
@@ -1406,6 +1446,9 @@ class MainWindow(QMainWindow):
             for c in rep.get("checks", [])
         ]
         self.model_val.actualizar(pd.DataFrame(filas_chk))
+        configurar_tabla_legible(
+            self.tbl_val, anchos_extra={"Estado": 80, "Verificación": 320, "Detalle": 420}
+        )
         self.txt_validacion.setPlainText(formatear_reporte(rep))
         if rep["ok"]:
             self.lbl_val_resumen.setText(
@@ -1435,6 +1478,12 @@ class MainWindow(QMainWindow):
     def _mostrar_hoja_libro(self, nombre: str):
         df = self.vista_hojas.get(nombre)
         self.model_hoja.actualizar(df if df is not None else pd.DataFrame())
+        configurar_tabla_legible(
+            self.tbl_hoja,
+            anchos_extra={"C": 380, "B": 160, "A": 110},
+            altura_fila=28,
+            ajustar_filas=False,
+        )
 
     # ------------------------------------------------------------------
     # Paso 5: Exportar, abrir carpeta, propuesta JSON y staging
@@ -1548,7 +1597,23 @@ class MainWindow(QMainWindow):
                 | df["clave"].astype(str).str.lower().str.contains(q, na=False)
             )
             df = df[mask]
+        # Orden natural para comparar lado a lado: concepto de entrada junto a descripción sugerida
+        orden_cols = [
+            "id", "concepto", "descripcion", "unidad", "cantidad",
+            "estado", "clave", "score", "pu_efectivo", "pu_manual",
+            "importe", "aviso", "partida", "pu_sugerido", "candidatos", "origen",
+        ]
+        cols_presentes = [c for c in orden_cols if c in df.columns] + [
+            c for c in df.columns if c not in orden_cols
+        ]
+        df = df[cols_presentes]
+
         self.model_rev.actualizar(df)
+        configurar_tabla_legible(
+            self.tbl_rev,
+            anchos_extra={"concepto": 420, "descripcion": 390, "aviso": 260},
+            altura_fila=36,
+        )
         if self.model_rev.rowCount() > 0:
             self.tbl_rev.selectRow(0)
             self._actualizar_detalle_fila(0)
@@ -1620,29 +1685,43 @@ class MainWindow(QMainWindow):
     def _actualizar_detalle_fila(self, fila: int):
         tok = self.model_rev.token_en_fila(fila) if fila >= 0 else None
         if not tok:
+            self.lbl_comp_entrada.setText("<b>Tu concepto (entrada):</b> selecciona una fila arriba.")
             self.lbl_detalle_rev.setText(
-                "Selecciona un concepto para ver sus opciones sugeridas, o haz doble clic en una fila para abrir su APU."
+                "<b>Coincidencia actual:</b> doble clic en una fila para abrir su APU o elige una opción abajo."
             )
             self.model_cands_rev.actualizar(pd.DataFrame())
             self.btn_elegir_cand.setEnabled(False)
             return
         res = self._resultado_por_token(str(tok)) or {}
+        cant = float(res.get("cantidad") or 0)
+        self.lbl_comp_entrada.setText(
+            f"<b>Tu concepto ({res.get('id_entrada', tok)}):</b> "
+            f"{res.get('concepto_entrada') or '—'}<br>"
+            f"<span style='color:#486581;'>Partida: {res.get('partida') or 'GENERAL'} · "
+            f"Unidad: <b>{res.get('unidad_entrada') or '—'}</b> · Cantidad: <b>{cant:,.2f}</b></span>"
+        )
+        desc_cat = res.get("descripcion_sugerida") or "(sin coincidencia en catálogo)"
         partes = [
-            f"<b>{res.get('id_entrada', tok)}</b> ({res.get('estado', '')}) · "
-            f"Clave actual: <b>{res.get('clave_sugerida') or '—'}</b> · "
-            f"Score: {float(res.get('score') or 0):.1f}"
+            f"<b>Coincidencia ({res.get('estado', '')} · {float(res.get('score') or 0):.1f}%):</b> "
+            f"<code>{res.get('clave_sugerida') or '—'}</code> — {desc_cat}"
         ]
+        extras = []
         if res.get("aviso"):
-            partes.append(f"<b>Aviso:</b> {res['aviso']}")
+            extras.append(f"<b>Aviso:</b> {res['aviso']}")
         if res.get("motivo_ia"):
-            partes.append(f"<b>IA ({float(res.get('confianza_ia') or 0):.0%}):</b> {res['motivo_ia']}")
+            extras.append(f"<b>IA ({float(res.get('confianza_ia') or 0):.0%}):</b> {res['motivo_ia']}")
         if str(tok) in self.apu_borradores:
             b = self.apu_borradores[str(tok)]
-            partes.append(f"<b>Apu:</b> {b.get('borrador_codigo', '—')} ({b.get('estado', '—')})")
-        self.lbl_detalle_rev.setText(" · ".join(partes))
+            extras.append(f"<b>Borrador Apu:</b> {b.get('borrador_codigo', '—')} ({b.get('estado', '—')})")
+        if extras:
+            partes.append("<br><span style='color:#486581;'>" + " · ".join(extras) + "</span>")
+        self.lbl_detalle_rev.setText("".join(partes))
 
         opciones = self._opciones_candidatos_para_fila(res)
         self.model_cands_rev.actualizar(pd.DataFrame(opciones))
+        configurar_tabla_legible(
+            self.tbl_cands_rev, anchos_extra={"descripcion": 500, "Origen": 115}, altura_fila=34
+        )
         tiene_op = len(opciones) > 0
         self.btn_elegir_cand.setEnabled(tiene_op)
         if tiene_op:
@@ -1673,6 +1752,11 @@ class MainWindow(QMainWindow):
             df.insert(pos, "PU catálogo", pu_cat)
             df.insert(pos + 1, "PU local", pu_loc)
         self.model_pres.actualizar(df)
+        configurar_tabla_legible(
+            self.tbl_pres,
+            anchos_extra={"Descripción": 480, "Partida": 165},
+            altura_fila=36,
+        )
 
         tot = self.estado_derivado["totales"]
         self.lbl_kpi_sub.setText(f"${tot['sin_iva']:,.2f}")
@@ -1687,6 +1771,7 @@ class MainWindow(QMainWindow):
         filas = listar_propuestas_staging(ruta, estado=estado)
         self.lbl_staging.setText(f"Staging SQL local: {ruta} ({len(filas)} propuesta(s))")
         self.model_staging.actualizar(pd.DataFrame(filas))
+        configurar_tabla_legible(self.tbl_staging, anchos_extra={"notas": 260})
 
     def _liberar_worker(self, worker):
         if worker in self._workers:

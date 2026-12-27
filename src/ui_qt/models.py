@@ -15,7 +15,8 @@ from typing import Optional
 
 import pandas as pd
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QBrush, QColor, QGuiApplication
+from PySide6.QtWidgets import QHeaderView, QTableView, QWidget
 
 _COLS_MONEDA = {
     "pu_sugerido", "pu_manual", "pu_efectivo", "importe",
@@ -33,6 +34,117 @@ _BG_ESTADO = {
     "confirmado_ia": QColor("#E8F5E9"),
     "manual": QColor("#EAF2FD"),
 }
+
+# Anchos recomendados (px) para que conceptos/descripciones se lean con amplitud
+_ANCHOS_COLUMNA: dict[str, int] = {
+    "#": 44,
+    "id": 92,
+    "Id": 92,
+    "clave": 115,
+    "Clave": 115,
+    "id_temporal": 115,
+    "tipo": 92,
+    "Tipo": 92,
+    "Origen": 110,
+    "origen": 90,
+    "estado": 108,
+    "Estado": 100,
+    "partida": 150,
+    "Partida": 150,
+    "concepto": 380,
+    "Concepto": 380,
+    "descripcion": 380,
+    "Descripción": 420,
+    "unidad": 72,
+    "Unidad": 72,
+    "cantidad": 88,
+    "Cantidad": 92,
+    "rendimiento": 96,
+    "score": 68,
+    "candidatos": 78,
+    "coincidencia": 92,
+    "dimensiones": 100,
+    "pu_sugerido": 102,
+    "pu_manual": 102,
+    "pu_efectivo": 105,
+    "PU": 105,
+    "P.U.": 105,
+    "PU catálogo": 105,
+    "PU local": 105,
+    "PU efectivo": 105,
+    "Costo unit.": 105,
+    "importe": 112,
+    "Importe": 112,
+    "Revisar": 68,
+    "aviso": 260,
+    "nota": 220,
+    "Verificación": 290,
+    "Detalle": 360,
+    "borrador_codigo": 130,
+    "clave_concepto": 120,
+    "estado_costeo": 105,
+    "aprobado_por_lab": 130,
+    "notas": 220,
+}
+
+_COLS_DESCRIPCION = {"concepto", "Concepto", "descripcion", "Descripción", "Detalle"}
+
+
+def configurar_tabla_legible(
+    view: QTableView,
+    *,
+    anchos_extra: Optional[dict[str, int]] = None,
+    altura_fila: int = 34,
+    ajustar_filas: bool = True,
+) -> None:
+    """Aplica anchos amplios a columnas de concepto/descripción, word-wrap y altura cómoda."""
+    model = view.model()
+    if model is None:
+        return
+    view.setWordWrap(True)
+    view.setTextElideMode(Qt.ElideRight)
+    vh = view.verticalHeader()
+    vh.setDefaultSectionSize(altura_fila)
+    vh.setMinimumSectionSize(28)
+
+    hh = view.horizontalHeader()
+    hh.setSectionResizeMode(QHeaderView.Interactive)
+    hh.setStretchLastSection(False)
+    hh.setMinimumSectionSize(44)
+
+    mapa = dict(_ANCHOS_COLUMNA)
+    if anchos_extra:
+        mapa.update(anchos_extra)
+
+    ncols = model.columnCount()
+    for c in range(ncols):
+        nombre = str(model.headerData(c, Qt.Horizontal, Qt.DisplayRole) or "")
+        ancho = mapa.get(nombre)
+        if ancho is not None:
+            view.setColumnWidth(c, ancho)
+        else:
+            view.setColumnWidth(c, 120)
+
+    if ajustar_filas and model.rowCount() <= 400:
+        view.resizeRowsToContents()
+        for r in range(model.rowCount()):
+            h = view.rowHeight(r)
+            if h < altura_fila:
+                view.setRowHeight(r, altura_fila)
+            elif h > 76:
+                view.setRowHeight(r, 76)
+
+
+def ajustar_tamano_ventana(widget: QWidget, ancho: int, alto: int) -> None:
+    """Dimensiona ventana/diálogo con amplitud sin salirse del monitor disponible."""
+    screen = QGuiApplication.primaryScreen()
+    if screen is not None:
+        geo = screen.availableGeometry()
+        max_w = max(860, int(geo.width() * 0.94))
+        max_h = max(600, int(geo.height() * 0.92))
+        widget.resize(min(ancho, max_w), min(alto, max_h))
+    else:
+        widget.resize(ancho, alto)
 
 
 class DataFrameTableModel(QAbstractTableModel):
@@ -104,6 +216,12 @@ class DataFrameTableModel(QAbstractTableModel):
             if color is not None:
                 return QBrush(color)
             return None
+
+        if role == Qt.ToolTipRole:
+            if es_nulo:
+                return None
+            txt = str(val)
+            return txt if len(txt) > 20 or col in _COLS_DESCRIPCION else None
 
         if role == Qt.EditRole:
             return "" if es_nulo else str(val)
