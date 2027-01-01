@@ -439,13 +439,15 @@ def aplicar_lineas_apu(apu: dict, lineas: Optional[dict]) -> dict:
 
 
 def cargar_apus(resultados: list[dict], tokens: list[str],
-                apu_provider=None, correcciones: Optional[dict] = None
+                apu_provider=None, correcciones: Optional[dict] = None,
+                precios_proyecto: Optional[dict] = None
                 ) -> dict[str, dict]:
-    """APU (con overrides aplicados) por token. Cache de una pasada."""
+    """APU (con precios de proyecto base y overrides aplicados) por token."""
     cache: dict[str, dict] = {}
     if apu_provider is None:
         return cache
     correcciones = correcciones or {}
+    from src.proyectos_precios import aplicar_precios_base_a_apu
     for tok, res in zip(tokens, resultados):
         if res.get("estado") not in ESTADOS_CON_PRECIO:
             continue
@@ -457,6 +459,8 @@ def cargar_apus(resultados: list[dict], tokens: list[str],
         except Exception:
             apu = None
         if apu:
+            if precios_proyecto:
+                apu = aplicar_precios_base_a_apu(apu, precios_proyecto)
             apu = aplicar_lineas_apu(apu, (correcciones.get(tok) or {}).get("lineas"))
             cache[tok] = apu
     return cache
@@ -650,7 +654,8 @@ def construir_vista_previa(resultados: list[dict],
                            correcciones: Optional[dict] = None,
                            tokens: Optional[list[str]] = None,
                            usar_pu_oficial: bool = False,
-                           empresa: Optional[str] = None) -> Path:
+                           empresa: Optional[str] = None,
+                           extra_apu_overrides: Optional[dict] = None) -> Path:
     """Construye un .xlsx temporal idéntico al que se exportará.
 
     Se usa para que la app muestre las hojas reales del libro (Presupuesto,
@@ -659,7 +664,13 @@ def construir_vista_previa(resultados: list[dict],
     from src.constructor import construir_presupuesto
 
     tokens = tokens or tokens_resultados(resultados)
-    overrides = overrides_apu(correcciones, resultados, tokens)
+    overrides = {}
+    for tok, lineas in (extra_apu_overrides or {}).items():
+        overrides[tok] = {k: dict(v) for k, v in (lineas or {}).items()}
+    for tok, lineas in overrides_apu(correcciones, resultados, tokens).items():
+        destino = overrides.setdefault(tok, {})
+        for k, v in (lineas or {}).items():
+            destino[k] = {**(destino.get(k) or {}), **dict(v)}
     return construir_presupuesto(
         ruta_plantilla=str(ruta_plantilla),
         proyecto=proyecto,

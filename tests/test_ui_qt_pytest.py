@@ -478,3 +478,59 @@ def test_legibilidad_columnas_concepto_amplias_y_apu_limpio(qtbot):
     assert dlg.tbl_comp.isColumnHidden(cols_apu.index("factor_desperdicio")) is True
     dlg.chk_cols_avanzadas.setChecked(True)
     assert dlg.tbl_comp.isColumnHidden(cols_apu.index("factor_desperdicio")) is False
+
+
+def test_mainwindow_orden_de_cambio_congelar_y_priorizar_b46(qtbot, tmp_path):
+    import copy
+    from tests.fixtures import APU_CAT002, CATALOGO
+
+    db_proy = tmp_path / "proyectos_precios.db"
+    ses1 = _sesion_fake()
+    win1 = MainWindow()
+    qtbot.addWidget(win1)
+    win1.proyectos_db_path = db_proy
+    win1.inp_proyecto.setText("EDIFICIO CENTRAL")
+    win1.cargar_sesion_analizada(ses1, "edificio_base.xlsx")
+
+    # Congelar precios del proyecto base (directo sin modal bloqueante)
+    from src.proyectos_precios import registrar_proyecto_precios
+    reg = registrar_proyecto_precios(
+        proyecto=win1.proyecto_actual(),
+        resultados=win1.estado_derivado["resultados"],
+        apus=win1.estado_derivado["apus"],
+        tokens=win1.tokens,
+        ruta=db_proy,
+    )
+    assert reg["ok"] and reg["insumos"] == 3
+
+    # Orden de cambio con precios subidos en el catálogo/canónica
+    cat_sub = copy.deepcopy(CATALOGO)
+    cat_sub[0]["precio_unitario"] = 700.0
+    apu_sub = copy.deepcopy(APU_CAT002)
+    apu_sub["insumos"][1]["costo"] = 6.0  # MAT-002 subió de 3.5 a 6.0
+    cli2 = ClienteFake(cat_sub)
+    ap2 = APUFake({"CAT-002": apu_sub})
+    res2 = Matcher(cliente=cli2).emparejar(ENTRADA)
+
+    win2 = MainWindow()
+    qtbot.addWidget(win2)
+    win2.proyectos_db_path = db_proy
+    win2._refrescar_proyectos_base()
+    win2.cargar_sesion_analizada({
+        "conceptos": ENTRADA,
+        "resultados": res2,
+        "tokens": tokens_resultados(res2),
+        "correcciones": {},
+        "cost_client": cli2,
+        "apu_provider": ap2,
+        "matcher": Matcher(cliente=cli2),
+        "ia_stats": None,
+    }, "orden_cambio.xlsx")
+
+    total_sin_base = win2.estado_derivado["totales"]["gran_total"]
+    win2._seleccionar_proyecto_base_id(reg["proyecto_id"])
+    total_con_base = win2.estado_derivado["totales"]["gran_total"]
+    assert total_con_base < total_sin_base
+    assert "Prioridad activa" in win2.lbl_proyecto_base_info.text()
+    cemento = next(i for i in win2.estado_derivado["apus"]["CIM-02"]["insumos"] if i["clave"] == "MAT-002")
+    assert abs(cemento["costo"] - 3.5) < 1e-6

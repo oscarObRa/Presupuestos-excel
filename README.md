@@ -155,6 +155,7 @@ Presupuestos-excel/
 │  ├─ apu_source.py          # Fallback: APUs desde las matrices .xlsx (no contractual)
 │  ├─ apu_headless_client.py # Cliente subproceso + JSON hacia PU_LAB (Apu)
 │  ├─ staging_client.py      # Bandeja staging SQL (costos_staging.db, Fase 2)
+│  ├─ proyectos_precios.py   # Historial de precios por proyecto (Órdenes de Cambio, B-46)
 │  ├─ constructor.py         # Construye el .xlsx (Portada A:Q, Presupuesto, APU...)
 │  ├─ workbench.py           # Sesión de revisión: correcciones + vista previa del libro
 │  ├─ sesion_service.py      # Capa de servicios UI-agnóstica (análisis, IA, exportación)

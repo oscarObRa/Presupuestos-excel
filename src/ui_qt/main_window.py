@@ -74,6 +74,12 @@ from src.apu_headless_client import ruta_headless as apu_ruta_headless
 from src.costeo_client import ClienteCosteo, descubrir_repo_costeo
 from src.llm import CONFIANZA_MIN_IA, ClienteLLM, aplicar_sugerencias, cargar_config_llm
 from src.matcher import PISO_BUSQUEDA, UMBRAL_CONFIRMADO, UMBRAL_PREFERENTE
+from src.proyectos_precios import (
+    listar_proyectos_registrados,
+    obtener_precios_proyecto,
+    registrar_proyecto_precios,
+    ruta_proyectos_db,
+)
 from src.sesion_service import (
     actualizar_correccion,
     calcular_estado_sesion,
@@ -226,6 +232,10 @@ class MainWindow(QMainWindow):
 
         # Cache de borradores de Apu por token (B-34)
         self.apu_borradores: dict[str, dict] = {}
+        # Base de precios de proyecto previo para Órdenes de Cambio (B-46)
+        self.proyectos_db_path: Optional[Path] = None
+        self.proyecto_base_id: Optional[int] = None
+        self.precios_proyecto_base: Optional[dict] = None
         self._workers: list = []
 
         self._llm_cfg = cargar_config_llm(str(RAIZ / "config.yaml"))
@@ -234,6 +244,7 @@ class MainWindow(QMainWindow):
         self._construir_ui()
         self._configurar_atajos()
         self._refrescar_recientes()
+        self._refrescar_proyectos_base()
         self._refrescar_staging()
 
     # ------------------------------------------------------------------
@@ -389,6 +400,25 @@ class MainWindow(QMainWindow):
         gf.addWidget(self.chk_formulas_vivas, 3, 0, 1, 4)
         gf.addWidget(self.chk_ia, 4, 0, 1, 4)
         col_izq.addWidget(g_fin)
+
+        g_oc = QGroupBox("Orden de cambio — prioridad de precios de un proyecto previo (B-46)")
+        loc = QVBoxLayout(g_oc)
+        row_oc = QHBoxLayout()
+        self.cmb_proyecto_base = QComboBox()
+        self.cmb_proyecto_base.currentIndexChanged.connect(self._on_cambiar_proyecto_base)
+        self.chk_heredar_sobrecostos = QCheckBox("Heredar sobrecostos del proyecto base")
+        self.chk_heredar_sobrecostos.setChecked(True)
+        row_oc.addWidget(QLabel("Proyecto base:"))
+        row_oc.addWidget(self.cmb_proyecto_base, 1)
+        loc.addLayout(row_oc)
+        loc.addWidget(self.chk_heredar_sobrecostos)
+        self.lbl_proyecto_base_info = QLabel(
+            "Sin proyecto base: se usan los precios vigentes del catálogo."
+        )
+        self.lbl_proyecto_base_info.setWordWrap(True)
+        self.lbl_proyecto_base_info.setStyleSheet("color: #486581; font-size: 11px;")
+        loc.addWidget(self.lbl_proyecto_base_info)
+        col_izq.addWidget(g_oc)
 
         g_info = QGroupBox("Política fija y aprendizaje local")
         li = QVBoxLayout(g_info)
@@ -757,12 +787,26 @@ class MainWindow(QMainWindow):
         self.btn_propuesta.setEnabled(False)
         self.btn_propuesta.clicked.connect(self._accion_propuesta)
 
+        self.btn_congelar_proyecto = QPushButton("Congelar precios del proyecto")
+        self.btn_congelar_proyecto.setEnabled(False)
+        self.btn_congelar_proyecto.setToolTip(
+            "Guarda el nombre del proyecto y los IDs canónicos + costos usados para priorizarlos en futuras órdenes de cambio."
+        )
+        self.btn_congelar_proyecto.clicked.connect(self._accion_congelar_proyecto)
+
         row_e.addWidget(self.btn_exportar)
         row_e.addWidget(self.btn_abrir_carpeta)
         row_e.addSpacing(12)
         row_e.addWidget(self.btn_propuesta)
+        row_e.addWidget(self.btn_congelar_proyecto)
         row_e.addStretch()
         le.addLayout(row_e)
+
+        self.chk_congelar_al_exportar = QCheckBox(
+            "Congelar automáticamente los precios de este proyecto al exportar (para futuras órdenes de cambio)"
+        )
+        self.chk_congelar_al_exportar.setChecked(False)
+        le.addWidget(self.chk_congelar_al_exportar)
 
         self.lbl_ultimo_entregable = QLabel(
             "El PDF entregable incluye únicamente Portada, Presupuesto y hojas APU_* (nunca Revisión ni Explosión)."
@@ -941,6 +985,7 @@ class MainWindow(QMainWindow):
         for b in (
             self.btn_guardar_sesion, self.btn_ir_revision, self.btn_recomparar,
             self.btn_generar_validar, self.btn_exportar, self.btn_propuesta,
+            self.btn_congelar_proyecto,
         ):
             b.setEnabled(True)
         self.btn_correr_ia.setEnabled(self._llm.disponible)
@@ -1070,6 +1115,7 @@ class MainWindow(QMainWindow):
             correcciones=self.correcciones,
             apu_borradores=self.apu_borradores,
             ia_stats=self.ia_stats,
+            proyecto_base_id=self.proyecto_base_id,
         )
         self.sesion_path = guardada
         registrar_proyecto_reciente(
@@ -1114,6 +1160,7 @@ class MainWindow(QMainWindow):
         self.chk_formulas_vivas.setChecked(not bool(data.get("usar_pu_oficial", False)))
         self.chk_formulas_vivas.blockSignals(False)
         self.apu_borradores = dict(data.get("apu_borradores") or {})
+        self._seleccionar_proyecto_base_id(data.get("proyecto_base_id"))
 
         cc = cost_client
         ap = apu_provider
@@ -1422,6 +1469,7 @@ class MainWindow(QMainWindow):
             correcciones=self.correcciones,
             tokens=self.tokens,
             usar_pu_oficial=self._usar_pu_oficial(),
+            extra_apu_overrides=self.estado_derivado.get("overrides_proyecto_base"),
         )
         self.vista_firma = self.estado_derivado.get("firma")
         self.vista_hojas = leer_hojas(self.vista_path)
@@ -1506,6 +1554,10 @@ class MainWindow(QMainWindow):
                 "apu_provider": self.apu_provider,
                 "usar_pu_oficial": self._usar_pu_oficial(),
                 "generar_pdf": True,
+                "overrides_proyecto_base": self.estado_derivado.get("overrides_proyecto_base"),
+                "apus_efectivos": self.estado_derivado.get("apus"),
+                "registrar_proyecto": self.chk_congelar_al_exportar.isChecked(),
+                "ruta_proyectos_db": self.proyectos_db_path,
             },
             parent=self,
         )
@@ -1519,6 +1571,13 @@ class MainWindow(QMainWindow):
                 msg += f"\nPDF: {res['pdf']}"
             elif res.get("pdf_error"):
                 msg += f"\nAviso PDF: {res['pdf_error']}"
+            reg_p = res.get("proyecto_registrado")
+            if reg_p:
+                msg += (
+                    f"\nPrecios congelados ({reg_p['nombre']}): "
+                    f"{reg_p['insumos']} insumos · {reg_p['conceptos']} conceptos"
+                )
+                self._refrescar_proyectos_base()
             self.lbl_ultimo_entregable.setText(msg)
             QMessageBox.information(self, "Exportación completa", msg)
             self.statusBar().showMessage("Exportación completa.")
@@ -1551,6 +1610,83 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Propuesta inválida", " | ".join(res["errores"]))
 
     # ------------------------------------------------------------------
+    # Proyectos registrados y prioridad en Órdenes de Cambio (B-46)
+    # ------------------------------------------------------------------
+    def _refrescar_proyectos_base(self):
+        prev_id = self.proyecto_base_id
+        self.cmb_proyecto_base.blockSignals(True)
+        self.cmb_proyecto_base.clear()
+        self.cmb_proyecto_base.addItem("Ninguno — usar precios vigentes del catálogo", None)
+        for p in listar_proyectos_registrados(self.proyectos_db_path):
+            rev = f" · {p['revision']}" if p.get("revision") else ""
+            fecha = str(p.get("fecha_registro") or "")[:10]
+            etq = (
+                f"#{p['id']} · {p['nombre']}{rev} ({fecha}) — "
+                f"{p.get('n_insumos', 0)} ins. / {p.get('n_conceptos', 0)} conc."
+            )
+            self.cmb_proyecto_base.addItem(etq, int(p["id"]))
+        if prev_id is not None:
+            idx = self.cmb_proyecto_base.findData(int(prev_id))
+            if idx >= 0:
+                self.cmb_proyecto_base.setCurrentIndex(idx)
+        self.cmb_proyecto_base.blockSignals(False)
+
+    def _seleccionar_proyecto_base_id(self, proyecto_id: Optional[int]):
+        self._refrescar_proyectos_base()
+        if proyecto_id is None:
+            self.proyecto_base_id = None
+            self.precios_proyecto_base = None
+            self.cmb_proyecto_base.setCurrentIndex(0)
+            return
+        idx = self.cmb_proyecto_base.findData(int(proyecto_id))
+        if idx >= 0:
+            self.cmb_proyecto_base.setCurrentIndex(idx)
+            self._on_cambiar_proyecto_base(idx)
+
+    def _on_cambiar_proyecto_base(self, _idx: int = 0):
+        pid = self.cmb_proyecto_base.currentData()
+        if pid is None:
+            self.proyecto_base_id = None
+            self.precios_proyecto_base = None
+            self.lbl_proyecto_base_info.setText(
+                "Sin proyecto base: se usan los precios vigentes del catálogo."
+            )
+            self._refrescar_vistas()
+            return
+        datos = obtener_precios_proyecto(int(pid), self.proyectos_db_path)
+        self.proyecto_base_id = int(pid) if datos else None
+        self.precios_proyecto_base = datos
+        if datos and self.chk_heredar_sobrecostos.isChecked():
+            sc = datos.get("sobrecostos") or {}
+            if sc:
+                self._aplicar_proyecto_a_controles(sc)
+        self._refrescar_vistas()
+
+    def _accion_congelar_proyecto(self):
+        if not self.estado_derivado:
+            return
+        reg = registrar_proyecto_precios(
+            proyecto=self.proyecto_actual(),
+            resultados=self.estado_derivado["resultados"],
+            apus=self.estado_derivado["apus"],
+            tokens=self.tokens,
+            usar_pu_oficial=self._usar_pu_oficial(),
+            presupuesto_archivo=self.archivo_path.name if self.archivo_path else "",
+            ruta=self.proyectos_db_path,
+        )
+        self._refrescar_proyectos_base()
+        QMessageBox.information(
+            self,
+            "Precios congelados",
+            f"Proyecto '{reg['nombre']}' registrado (#{reg['proyecto_id']}).\n"
+            f"Insumos guardados: {reg['insumos']} · Conceptos guardados: {reg['conceptos']}\n"
+            f"Base local: {reg['db']}",
+        )
+        self.statusBar().showMessage(
+            f"Precios del proyecto '{reg['nombre']}' congelados para órdenes de cambio."
+        )
+
+    # ------------------------------------------------------------------
     # Refresco de vistas
     # ------------------------------------------------------------------
     def _refrescar_vistas(self):
@@ -1565,7 +1701,24 @@ class MainWindow(QMainWindow):
             apu_provider=self.apu_provider,
             proyecto=self.proyecto_actual(),
             usar_pu_oficial=self._usar_pu_oficial(),
+            precios_proyecto=self.precios_proyecto_base,
         )
+        if self.precios_proyecto_base:
+            pinfo = self.precios_proyecto_base.get("proyecto") or {}
+            st = self.estado_derivado.get("proyecto_base_stats") or {}
+            self.lbl_proyecto_base_info.setText(
+                f"Prioridad activa sobre '{pinfo.get('nombre', '')}' "
+                f"({len(self.precios_proyecto_base.get('insumos') or {})} insumos / "
+                f"{len(self.precios_proyecto_base.get('conceptos') or {})} conceptos registrados) · "
+                f"Aplicados en esta sesión: {st.get('insumos_aplicados', 0)} insumo(s), "
+                f"{st.get('conceptos_aplicados', 0)} concepto(s)."
+            )
+            self.lbl_proyecto_base_info.setStyleSheet("color: #0F766E; font-weight: bold; font-size: 11px;")
+        else:
+            self.lbl_proyecto_base_info.setText(
+                "Sin proyecto base: se usan los precios vigentes del catálogo."
+            )
+            self.lbl_proyecto_base_info.setStyleSheet("color: #486581; font-size: 11px;")
         self._refrescar_tabla_revision()
         self._refrescar_tabla_presupuesto()
         self._actualizar_estado_vista_label()

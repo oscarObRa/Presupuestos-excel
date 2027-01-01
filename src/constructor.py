@@ -803,6 +803,11 @@ class Constructor:
 
         escribir_celda(ws, 2, 1, "Unidad:", font=font_negrita, alignment=align_right)
         escribir_celda(ws, 2, 2, unidad, font=font_normal, alignment=align_left)
+        clave_canonica = str(apu.get("clave") or "").strip()
+        if clave_canonica:
+            escribir_celda(ws, 2, 3, "Clave canónica:", font=font_negrita, alignment=align_right)
+            escribir_celda(ws, 2, 4, sanitizar_texto_excel(clave_canonica),
+                           font=font_normal, alignment=align_left)
         escribir_celda(ws, 2, 5, "PU:", font=font_negrita, alignment=align_right)
 
         # ---- Headers de tabla ----

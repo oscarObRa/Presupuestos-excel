@@ -1,6 +1,6 @@
 # BACKLOG — Sistema de presupuestación PONTEM
 
-**Creado:** 2026-11-26 · **Última actualización:** 2026-12-26 (B-45 registrado durante pruebas en vivo de PySide6)
+**Creado:** 2026-11-26 · **Última actualización:** 2027-01-01 (B-46 registro de precios por proyecto y prioridad en Órdenes de Cambio implementado)
 **Alcance:** `C:\Pontem_dev\Presupuestos-excel` (este repo) y los requerimientos
 que este repo le hace a `C:\Pontem_dev\costeo`.
 
@@ -89,6 +89,7 @@ la especificación funcional o aquí, no existe.
 | B-43 | **[Diseño] Alinear `Portada` a retícula 17 cols `A:Q` (`docs/ADN_ICEL.md`)** | `HECHO` | implementado 2026-12-24; `constructor.escribir_portada`, `validador.py`, `PLAN_WORKBENCH.md` retirado |
 | B-44 | **[Fase 4] Cliente de escritorio PySide6 completo sobre `sesion_service.py`** | `HECHO` | implementado 2026-12-24; `desktop_app.py`, `src/ui_qt/` (flujo guiado en 5 pasos sin botones repetidos, sesiones `.pontem.json` + recientes, arrastrar y soltar, diálogos APU B-21, Catálogo/Aliases B-18, Locales y Apu `PU_LAB` + staging), `tests/test_ui_qt.py` y `tests/test_ui_qt_pytest.py` (`pytest-qt`) |
 | B-45 | **[PySide6 · Pruebas] Proyectos recientes (doble clic real + borrar) y re-ejecutar IA al abrir** | `HECHO` | implementado 2026-12-26; doble clic usando `QListWidgetItem`, botones `Quitar reciente`/`Limpiar recientes`, botón destacado `Crear / editar PU con Apu` en 2 filas sin recorte y panel persistente de verificación/re-verificación en `ApuLabDialog` |
+| B-46 | **[Órdenes de Cambio] Registro de precios por proyecto (`proyectos_precios.db`) y clave canónica en `APU_*`** | `HECHO` | implementado 2027-01-01; `src/proyectos_precios.py`, clave canónica en `APU_*!C2:D2`, prioridad en `workbench`/`sesion_service`/PySide6 y `tests/test_proyectos_precios.py` |
 
 ---
 

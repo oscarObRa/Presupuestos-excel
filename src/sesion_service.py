@@ -35,6 +35,12 @@ from src.local_data import (
     precios_vigentes,
 )
 from src.matcher import Matcher
+from src.proyectos_precios import (
+    aplicar_precios_base_a_apu,
+    aplicar_precios_base_a_resultados,
+    overrides_desde_apus_proyecto_base,
+    registrar_proyecto_precios,
+)
 from src.retorno_costeo import (
     construir_propuesta,
     exportar_propuesta,
@@ -260,32 +266,61 @@ def calcular_estado_sesion(
     apu_provider=None,
     proyecto: Optional[dict] = None,
     usar_pu_oficial: bool = False,
+    precios_proyecto: Optional[dict] = None,
 ) -> dict[str, Any]:
-    """Calcula en una pasada todos los derivados que consumen las vistas."""
+    """Calcula en una pasada todos los derivados que consumen las vistas.
+
+    Si se recibe `precios_proyecto` (Orden de Cambio, B-46), los precios
+    pactados de ese proyecto tienen prioridad sobre `costos_canonico.db`,
+    mientras las ediciones manuales de la sesión actual mantienen máxima
+    prioridad.
+    """
     corr = correcciones or {}
     resultados = aplicar_correcciones(
         resultados_base, corr, tokens,
         cliente=cost_client, apu_provider=apu_provider,
     )
     apus_originales = cargar_apus(resultados, tokens, apu_provider)
+    apus_con_base = (
+        {tok: aplicar_precios_base_a_apu(apu, precios_proyecto) for tok, apu in apus_originales.items()}
+        if precios_proyecto
+        else apus_originales
+    )
     apus = {
         tok: aplicar_lineas_apu(apu, (corr.get(tok) or {}).get("lineas"))
-        for tok, apu in apus_originales.items()
+        for tok, apu in apus_con_base.items()
     }
+    n_ins_base = sum(int((a or {}).get("insumos_desde_proyecto_base") or 0) for a in apus_con_base.values())
+    n_con_base = 0
+    if precios_proyecto:
+        resultados, n_con_base = aplicar_precios_base_a_resultados(
+            resultados, tokens, precios_proyecto, apus=apus, usar_pu_oficial=usar_pu_oficial
+        )
+    overrides_proyecto_base = (
+        overrides_desde_apus_proyecto_base(apus_con_base, resultados, tokens)
+        if precios_proyecto
+        else {}
+    )
     resumen = resumen_estados(resultados)
     df_pres, totales = tabla_presupuesto(
         resultados, tokens, proyecto=proyecto, apus=apus,
         usar_pu_oficial=usar_pu_oficial,
     )
-    firma = firma_sesion(resultados_base, corr, proyecto, usar_pu_oficial)
+    base_tag = str(((precios_proyecto or {}).get("proyecto") or {}).get("id") or "")
+    firma = firma_sesion(resultados_base, corr, proyecto, usar_pu_oficial, empresa=base_tag)
     return {
         "resultados": resultados,
-        "apus_originales": apus_originales,
+        "apus_originales": apus_con_base,
         "apus": apus,
         "resumen": resumen,
         "df_pres": df_pres,
         "totales": totales,
         "firma": firma,
+        "overrides_proyecto_base": overrides_proyecto_base,
+        "proyecto_base_stats": {
+            "insumos_aplicados": n_ins_base,
+            "conceptos_aplicados": n_con_base,
+        },
     }
 
 
@@ -379,11 +414,22 @@ def exportar_entregables(
     apu_provider=None,
     usar_pu_oficial: bool = False,
     generar_pdf: bool = True,
+    overrides_proyecto_base: Optional[dict] = None,
+    apus_efectivos: Optional[dict[str, dict]] = None,
+    registrar_proyecto: bool = False,
+    ruta_proyectos_db: Optional[str | Path] = None,
 ) -> dict[str, Any]:
-    """Genera el Excel vivo y (opcionalmente) el PDF entregable al cliente."""
+    """Genera el Excel vivo, opcionalmente el PDF cliente y opcionalmente
+    congela los precios pactados del proyecto en `proyectos_precios.db` (B-46)."""
     carpeta = Path(carpeta_salida)
     carpeta.mkdir(parents=True, exist_ok=True)
-    overrides = overrides_apu(correcciones, resultados, tokens)
+    overrides: dict[str, dict] = {}
+    for tok, lineas in (overrides_proyecto_base or {}).items():
+        overrides[tok] = {k: dict(v) for k, v in (lineas or {}).items()}
+    for tok, lineas in overrides_apu(correcciones, resultados, tokens).items():
+        destino = overrides.setdefault(tok, {})
+        for k, v in (lineas or {}).items():
+            destino[k] = {**(destino.get(k) or {}), **dict(v)}
     ruta_xlsx = construir_presupuesto(
         ruta_plantilla=str(ruta_plantilla),
         proyecto=proyecto,
@@ -405,10 +451,26 @@ def exportar_entregables(
             ruta_pdf = exportar_pdf(str(ruta_xlsx))
         except Exception as exc:
             pdf_error = str(exc)
+
+    proyecto_registrado = None
+    if registrar_proyecto:
+        apus_reg = apus_efectivos if apus_efectivos is not None else cargar_apus(
+            resultados, tokens, apu_provider, correcciones=correcciones
+        )
+        proyecto_registrado = registrar_proyecto_precios(
+            proyecto=proyecto,
+            resultados=resultados,
+            apus=apus_reg,
+            tokens=tokens,
+            usar_pu_oficial=usar_pu_oficial,
+            presupuesto_archivo=Path(ruta_xlsx).name,
+            ruta=ruta_proyectos_db,
+        )
     return {
         "xlsx": str(ruta_xlsx),
         "pdf": str(ruta_pdf) if ruta_pdf else None,
         "pdf_error": pdf_error,
+        "proyecto_registrado": proyecto_registrado,
     }
 
 
@@ -638,6 +700,7 @@ def guardar_sesion_proyecto(
     correcciones: Optional[dict[str, dict]] = None,
     apu_borradores: Optional[dict[str, dict]] = None,
     ia_stats: Optional[dict[str, Any]] = None,
+    proyecto_base_id: Optional[int] = None,
 ) -> Path:
     """Guarda el avance completo del proyecto en un archivo `.pontem.json`."""
     ruta = Path(ruta_destino)
@@ -650,6 +713,7 @@ def guardar_sesion_proyecto(
         "archivo_entrada": str(archivo_entrada) if archivo_entrada else "",
         "repo_path": str(repo_path) if repo_path else "",
         "usar_pu_oficial": bool(usar_pu_oficial),
+        "proyecto_base_id": int(proyecto_base_id) if proyecto_base_id is not None else None,
         "proyecto": dict(proyecto or {}),
         "conceptos": list(conceptos or []),
         "resultados_base": list(resultados_base or []),

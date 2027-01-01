@@ -25,6 +25,7 @@ SUITES = [
     "test_apu_headless_client.py",
     "test_llm.py",
     "test_staging_client.py",
+    "test_proyectos_precios.py",
     "test_ui_qt.py",
     "test_e2e_presupuesto.py",
 ]
